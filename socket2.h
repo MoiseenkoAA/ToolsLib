@@ -1060,7 +1060,7 @@ public:
     virtual int Notify_Accepted6 ( _byte * Ip6From, _Port Port );
     virtual int Notify_Connected6 ( _byte * Ip6, _Port Port, const char * DnsName );
     //#endif
-    virtual int Notify_PreDeletingByException ();
+    virtual int Notify_PreDeletingByException(bool bGraceful);
     virtual int Notify_PreClosingByException(const char * /*msg*/) {return 0;}
     virtual CMaaString GetConnectionName() noexcept;
 
@@ -1074,6 +1074,7 @@ public:
     */
     int CloseByException(const char* msg = nullptr);
     int Close();
+    int ResetByException(const char* msg = nullptr);
 
     void AddFdSocket();
     void RemoveFdSocket(bool bFromDestructor = false) noexcept;
@@ -1161,10 +1162,10 @@ public:
 #endif
     int ConnectAgain(int fCallNotify); // for AsyncConnect, call it from fd_write
     int Bind(_Port Port, _IP Ip = 0, bool bReuse = true);              // 0 - ok
-    int Bind(CMaaString strIpPort, bool bReuse = true);              // 0 - ok
+    int Bind(const CMaaString& strIpPort, bool bReuse = true);              // 0 - ok
 #ifdef TOOLSLIB_USE_IPV6
     int Bind6(_Port Port, const _byte * Ip6 = nullptr, bool bReuse = true);              // 0 - ok
-    int Bind6(CMaaString strIpPort, bool bReuse = true);              // 0 - ok
+    int Bind6(const CMaaString& strIpPort, bool bReuse = true);              // 0 - ok
 #endif
     int Listen(int QueenDepth = 5);      // 0 - ok
     SOCKET Accept(_IP * IpFrom = nullptr, _Port * Port = nullptr);

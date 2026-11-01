@@ -59,9 +59,82 @@
  * [including the GNU Public Licence.]
  */
 
+class CMaaIOCPTcpSocket;
+
+class CMaaIOCP
+{
+public:
+    enum OpType
+    {
+        OP_ACCEPT,
+        OP_CONNECT,
+        OP_READ,
+        OP_WRITE
+    };
+    // Контекст для пула асинхронных AcceptEx
+    static inline constexpr int ACCEPT_BUF_SIZE = ((sizeof(SOCKADDR_IN6) + 16) * 2);
+    struct AcceptContext
+    {
+        WSAOVERLAPPED overlapped;
+        OpType opType;
+        CMaaIOCPTcpSocket* listenSock;
+        CMaaIOCPTcpSocket* acceptSock;
+        //SOCKET listenSock;
+        //SOCKET acceptSock;
+        char buffer[ACCEPT_BUF_SIZE];
+    };
+    // Динамический контекст операции
+    static inline constexpr int BUF_SIZE = 4096;
+    struct IOContext
+    {
+        WSAOVERLAPPED overlapped;
+        OpType opType;
+        CMaaIOCPTcpSocket* srcSock;
+        CMaaIOCPTcpSocket* dstSock;
+        //SOCKET srcSock;
+        //SOCKET dstSock;
+        void* sessionPtr;
+        WSABUF wsaBuf;
+        DWORD flags;
+        DWORD bytesSent;
+        char data[BUF_SIZE];
+        IOContext() noexcept
+        {
+            memset(this, 0, (char*)data - (char*)this);
+        }
+    };
+    static BOOL PostNewAccept(AcceptContext& a);
+    static IOContext* AllocateIOContext() noexcept;
+    static void FreeIOContext(IOContext* ctx) noexcept;
+
+    // Структура сессии прокси
+    struct ProxySession
+    {
+        CMaaIOCPTcpSocket* clientSock;
+        CMaaIOCPTcpSocket* serverSock;
+        //SOCKET clientSock;
+        //SOCKET serverSock;
+        std::atomic<int> refCount;
+        //CRITICAL_SECTION lock;
+        CMaaLiteMutex lock;
+        WSAOVERLAPPED connectOverlapped;
+        // Атомарный счетчик активных дуплексных плеч (инициализировать = 2 в CreateSession)
+        std::atomic<int> activeStreams;
+        
+        ProxySession() noexcept;
+        bool CloseSockets() noexcept;
+        bool Release() noexcept;
+
+        // --- Запуск асинхронного чтения ---
+        //BOOL PostRead(SOCKET src, SOCKET dst);
+        BOOL PostRead(CMaaIOCPTcpSocket* src, CMaaIOCPTcpSocket* dst);
+        BOOL OnDelete(CMaaIOCPTcpSocket* s) noexcept;
+    };
+
+};
 
 #ifdef TOOLSLIB_IOCP
-class CMaaIOCPSockThread : public CMaaThread
+class CMaaIOCPSockThread : public CMaaIOCP, public CMaaThread
 {
 public:
     HANDLE m_hIOCP = INVALID_HANDLE_VALUE;
@@ -108,6 +181,7 @@ public:
     unsigned Run();
     virtual void Process();
     virtual bool Process1();
+    virtual bool WorkProcess();
     void WakeUp(unsigned char flags = 0) noexcept;
     void WakeUpChildThreads() noexcept;
     void SetExitChildThreads() noexcept;
@@ -115,7 +189,9 @@ public:
     ADD_ALLOCATOR(CMaaIOCPSockThread)
 };
 //---------------------------------------------------------------------------
-class ToolsExport CMaaIOCPSocket //: public CMaaFdSocket
+extern CMaaIOCPSockThread* gpIOCPSockThread;
+//---------------------------------------------------------------------------
+class ToolsExport CMaaIOCPSocket : public CMaaIOCP
 {
 public:
     union sin46
@@ -151,7 +227,7 @@ public:
     virtual int Notify_Accepted6(_byte* Ip6From, _Port Port);
     virtual int Notify_Connected6(_byte* Ip6, _Port Port, const char* DnsName);
     //#endif
-    virtual int Notify_PreDeletingByException();
+    virtual int Notify_PreDeletingByException(bool bGraceful);
     virtual int Notify_PreClosingByException(const char* /*msg*/) { return 0; }
     virtual CMaaString GetConnectionName() noexcept;
 
@@ -159,6 +235,7 @@ public:
     static void StaticError(const char* msg);
     int CloseByException(const char* msg = nullptr);
     int Close();
+    int ResetByException(const char* msg = nullptr);
 
     //void AddFdSocket();
     //void RemoveFdSocket(bool bFromDestructor = false) noexcept;
@@ -205,11 +282,30 @@ public:
 #endif
     //CCloseTimer m_CloseTimer;
     sin46 m_s; // m_sin, m_sin6
+    AcceptContext* m_pAcceptContext = nullptr;
+    std::atomic<int> m_AcceptingCount = 0;
 
     CMaaIOCPTcpSocket(/*CMaaFdSockets* pFdSockets,*/ int domain = AF_INET);
     ~CMaaIOCPTcpSocket();
     int SendData(const void* Buffer, int Size);
     int RecvData(void* Buffer, int Size);
+    virtual CMaaIOCPTcpSocket* CreateAcceptSocket() { return TL_NEW CMaaIOCPTcpSocket(m_domain); }
+    virtual CMaaIOCPTcpSocket* CreateAcceptSocket(CMaaIOCPTcpSocket* x)
+    {
+        try
+        {
+            CMaaIOCPTcpSocket* p = TL_NEW CMaaIOCPTcpSocket(x->m_domain);
+            p->SwapSockets(x->m_Socket, x->m_domain);
+            delete x;
+            return p;
+        }
+        catch (...)
+        {
+        }
+        delete x;
+        return nullptr;
+    }
+    virtual CMaaIOCPTcpSocket* CreateConnectSocket() { return TL_NEW CMaaIOCPTcpSocket(m_domain); }
     int Connect(_IP Ip, _Port Port);
     int Connect(const char* DnsName, _Port Port = (_Port)-1); // DnsName can be as "www.ru:80"
     int Connect(const CMaaString& DnsName, _Port Port = (_Port)-1); // DnsName can be as "www.ru:80"
@@ -229,13 +325,13 @@ public:
     int AsyncConnect6(const CMaaString& DnsName, _Port Port = (_Port)-1); // DnsName can be as "www.ru:80"
 #endif
     int ConnectAgain(int fCallNotify); // for AsyncConnect, call it from fd_write
-    int Bind(_Port Port, _IP Ip = 0, bool bReuse = true);              // 0 - ok
-    int Bind(CMaaString strIpPort, bool bReuse = true);              // 0 - ok
+    int Bind(_Port Port, _IP Ip = 0, bool bReuse = false);              // 0 - ok
+    int Bind(const CMaaString& strIpPort, bool bReuse = false);              // 0 - ok
 #ifdef TOOLSLIB_USE_IPV6
-    int Bind6(_Port Port, const _byte* Ip6 = nullptr, bool bReuse = true);              // 0 - ok
-    int Bind6(CMaaString strIpPort, bool bReuse = true);              // 0 - ok
+    int Bind6(_Port Port, const _byte* Ip6 = nullptr, bool bReuse = false);              // 0 - ok
+    int Bind6(const CMaaString& strIpPort, bool bReuse = false);              // 0 - ok
 #endif
-    int Listen(int QueenDepth = 5);      // 0 - ok
+    int Listen(int PendingAccepts = 32, int QueenDepth = SOMAXCONN);      // 0 - ok
     SOCKET Accept(_IP* IpFrom = nullptr, _Port* Port = nullptr);
 #ifdef TOOLSLIB_USE_IPV6
     SOCKET Accept6(_byte* Ip6From = nullptr, _Port* Port = nullptr);
@@ -268,6 +364,8 @@ public:
     bool DisableNagleAlgoritm(bool bDisable = true, SOCKET s = INVALID_SOCKET) const noexcept;
     _qword GetDataSentSize() const noexcept { return m_BytesSend; }
     _qword GetReceivedDataSize() const noexcept { return m_BytesRecv; }
+
+    ADD_ALLOCATOR(CMaaIOCPTcpSocket)
 };
 //---------------------------------------------------------------------------
 #endif

@@ -326,7 +326,7 @@ int CMaaSocket::Notify_Closed ()
     return 0;
 }
 //---------------------------------------------------------------------------
-int CMaaSocket::Notify_PreDeletingByException ()
+int CMaaSocket::Notify_PreDeletingByException(bool /*bGraceful*/)
 {
     AsyncSelect ( 0 ); // So you can use message box to display error message. This avoids the next messages to be processed by CMaaSocket
     return 0;
@@ -349,7 +349,7 @@ int CMaaSocket::Notify_Connected ( _IP Ip, _Port Port, const char * DnsName )
 //---------------------------------------------------------------------------
 int CMaaSocket::Notify_Error ( int Err )
 {
-    return CloseByExeption ( "Socket error occured", Err );
+    return ResetByExeption ( "Socket error occured", Err );
 }
 //---------------------------------------------------------------------------
 int CMaaSocket::Notify_Accepted ( _IP IpFrom, _Port Port )
@@ -1162,7 +1162,7 @@ int CMaaUnivServer::Notify_Write ()
 //---------------------------------------------------------------------------
 int CMaaUnivServer::Notify_Error ( int Err )
 {
-    CloseByExeption ( "Error in listened socket", Err );
+    ResetByExeption ( "Error in listened socket", Err );
     return 0;
 }
 //---------------------------------------------------------------------------
@@ -1215,7 +1215,7 @@ int CMaaEchoServer::Notify_Write ()
 int CMaaEchoServer::Notify_Error ()
 {
     //printf ( "\nSome error in Echo server...\n" );
-    CloseByExeption ( "Some error in Echo server..." );
+    ResetByExeption ( "Some error in Echo server..." );
     return 0;
 }
 //---------------------------------------------------------------------------
@@ -1383,6 +1383,9 @@ int CMaaTcpProxy::Notify_Read  ()
         try
         {
             pOtherSide = TL_NEW CMaaTcpProxy ( this, m_TcpServName );
+        }
+        catch (XTOOSockClose &)
+        {
         }
         catch( XTOOSockErr & )
         {

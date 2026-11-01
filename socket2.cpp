@@ -1857,19 +1857,22 @@ void CMaaSocket::SwapSockets(SOCKET &s) noexcept // domain
 }
 #endif // #ifndef TOOLSLIB_USE_IPV6
 //---------------------------------------------------------------------------
-int CMaaSocket::CloseByException(const char * msg)
+int CMaaSocket::CloseByException(const char* msg)
 {
-    //printf("CMaaSocket::CloseByExeption('%s') %s\n", msg, (const char *)GetConnectionName()); fflush(stdout);
-
+    msg && msg[0] && Notify_PreClosingByException(msg);
+    throw XTOOSockErr(msg, this, GetConnectionName(), 0);
+    //throw XTOOSockClose(this);
+    return eDisableAll;
+}
+//---------------------------------------------------------------------------
+int CMaaSocket::ResetByException(const char* msg)
+{
     Notify_PreClosingByException(msg);
-    // ending connection
-    //DeleteSocket Err ( msg, this );
-    //throw Err;
     throw XTOOSockErr(msg, this, GetConnectionName());
     return eDisableAll;
 }
 //---------------------------------------------------------------------------
-int CMaaSocket::Notify_PreDeletingByException()
+int CMaaSocket::Notify_PreDeletingByException(bool /*bGraceful*/)
 {
     return 0;
 }
@@ -1951,7 +1954,7 @@ int CMaaSocket::Notify_Connected6(_byte * /*Ip6*/, _Port /*Port*/, const char * 
 //---------------------------------------------------------------------------
 int CMaaSocket::Notify_Error()
 {
-    return CloseByException("Some socket error occured");
+    return ResetByException("Some socket error occured");
 }
 //---------------------------------------------------------------------------
 int CMaaSocket::Notify_Accepted(_IP /*IpFrom*/, _Port /*Port*/)
@@ -2488,7 +2491,7 @@ int CMaaTcpSocket::SendData(const void * Buffer, int Size)
             if  (e != EAGAIN)
 #endif
             {
-                CloseByException("send()");
+                ResetByException("send()");
             }
 #ifdef TL_EPOLLET
             m_pFdSockets->ResetRAState(this, eWrite); // e == EAGAIN
@@ -2735,7 +2738,7 @@ int CMaaTcpSocket::RecvData(void * Buffer, int Size)
 #endif
             //if   ( WSAGetLastError () != WSAEWOULDBLOCK )
             {
-                CloseByException("recv()");
+                ResetByException("recv()");
                 //vAsyncMsg ( m_Socket, FD_READ, err );
             }
             break;
@@ -3322,32 +3325,22 @@ int CMaaTcpSocket::Bind6(_Port Port, const _byte * Ip6, bool bReuse)
     return 0;
 }
 //---------------------------------------------------------------------------
-int CMaaTcpSocket::Bind6(CMaaString strIpPort, bool bReuse)
+int CMaaTcpSocket::Bind6(const CMaaString& strIpPort, bool bReuse)
 {
-    _byte BindIp[16];
-    memset(BindIp, 0, sizeof(BindIp));
+    _IP6 BindIp;
     int Port = 0;
-    int trailer_pos = CMaaIpToLongEx(strIpPort, BindIp, ":");
-
-    //__utf8_printf("%S %d %J\n", &strIpPort, trailer_pos, BindIp);
-
-    strIpPort = strIpPort.RefMid(trailer_pos > 0 ? trailer_pos + 1: 1);
-    strIpPort.sscanfInt(&Port);
-
-    //__utf8_printf("%S %d\n", &strIpPort, Port);
-
-    return Bind6(Port, BindIp, strIpPort.LastChar() == 'r');
+    const int trailer_pos = CMaaIpToLongEx(strIpPort, BindIp.ptr(), ":");
+    strIpPort.RefMid(trailer_pos > 0 ? trailer_pos + 1 : 1).sscanfInt(&Port);
+    return Bind6(Port, BindIp.const_ptr(), strIpPort.LastChar() == 'r');
 }
 #endif //#ifdef TOOLSLIB_USE_IPV6
 //---------------------------------------------------------------------------
-int CMaaTcpSocket::Bind(CMaaString strIpPort, bool bReuse)
+int CMaaTcpSocket::Bind(const CMaaString& strIpPort, bool bReuse)
 {
     _IP BindIp = 0;
     int Port = 0;
-    int trailer_pos = CMaaIpToLongEx(strIpPort, &BindIp, ":");
-
-    strIpPort = strIpPort.RefMid(trailer_pos > 0 ? trailer_pos + 1: 1);
-    strIpPort.sscanfInt(&Port);
+    const int trailer_pos = CMaaIpToLongEx(strIpPort, &BindIp, ":");
+    strIpPort.RefMid(trailer_pos > 0 ? trailer_pos + 1 : 1).sscanfInt(&Port);
     return Bind(Port, BindIp, strIpPort.LastChar() == 'r');
 }
 //---------------------------------------------------------------------------
@@ -5230,6 +5223,7 @@ int CMaaFdSockets::Select()
                                 {
                                     pSock->ChangeFdModeEx(((CMaaTcpSocket*)pSock)->ConnectAgain(100));
                                 }
+                                //catch (XTOOSockClose&) {}
                                 catch (XTOOSockErr& SockErr)
                                 {
                                     //int xx;
@@ -5286,6 +5280,7 @@ int CMaaFdSockets::Select()
                                     //Act = ((CMaaTcpSocket*)pSock)->Notify_Read();
                                     pSock->ChangeFdMode(pSock->Notify_Read());
                                 }
+                                //catch (XTOOSockClose&) {}
                                 catch (XTOOSockErr& SockErr)
                                 {
                                     //int xx;
@@ -6006,6 +6001,7 @@ int CMaaFdSockets::Select()
                                     {
                                         pSock->ChangeFdModeEx(((CMaaTcpSocket*)pSock)->ConnectAgain(1));
                                     }
+                                    //catch (XTOOSockClose&) {}
                                     catch (XTOOSockErr& SockErr)
                                     {
                                         //int xx;
@@ -6098,6 +6094,7 @@ int CMaaFdSockets::Select()
                                     {
                                         pSock->ChangeFdModeEx(((CMaaTcpSocket*)pSock)->ConnectAgain(1));
                                     }
+                                    //catch (XTOOSockClose&) {}
                                     catch (XTOOSockErr& SockErr)
                                     {
                                         //int xx;
@@ -6215,6 +6212,7 @@ int CMaaFdSockets::Select()
                                             {
                                                 pSock->ChangeFdModeEx(((CMaaTcpSocket*)pSock)->ConnectAgain(1));
                                             }
+                                            //catch (XTOOSockClose&) {}
                                             catch (XTOOSockErr& SockErr)
                                             {
                                                 //int xx;
@@ -6256,6 +6254,7 @@ int CMaaFdSockets::Select()
                                             {
                                                 pSock->ChangeFdModeEx(((CMaaTcpSocket*)pSock)->ConnectAgain(1));
                                             }
+                                            //catch (XTOOSockClose&) {}
                                             catch (XTOOSockErr& SockErr)
                                             {
                                                 //int xx;
@@ -6825,6 +6824,7 @@ int CMaaFdSockets::Select ()
                                 {
                                     Act = ( ( CMaaTcpSocket * ) pSock ) -> ConnectAgain ( 1 );
                                 }
+                                //catch (XTOOSockClose&) {}
                                 catch(XTOOSockErr & SockErr)
                                 {
                                     int xx;
@@ -6913,6 +6913,7 @@ int CMaaFdSockets::Select ()
                                 {
                                     Act = ( ( CMaaTcpSocket * ) pSock ) -> ConnectAgain ( 1 );
                                 }
+                                //catch (XTOOSockClose&) {}
                                 catch(XTOOSockErr & SockErr)
                                 {
                                     int xx;
@@ -7004,6 +7005,7 @@ int CMaaFdSockets::Select ()
                                         {
                                             Act = ( ( CMaaTcpSocket * ) pSock ) -> ConnectAgain ( 1 );
                                         }
+                                        //catch (XTOOSockClose&) {}
                                         catch(XTOOSockErr & SockErr)
                                         {
                                             int xx;
@@ -7044,6 +7046,7 @@ int CMaaFdSockets::Select ()
                                         {
                                             Act = ( ( CMaaTcpSocket * ) pSock ) -> ConnectAgain ( 1 );
                                         }
+                                        //catch (XTOOSockClose&) {}
                                         catch(XTOOSockErr & SockErr)
                                         {
                                             int xx;
@@ -7911,7 +7914,7 @@ int CMaaEchoConnection::Notify_Write()
 int CMaaEchoConnection::Notify_Error()
 {
     //printf("\nSome error in Echo server...\n");
-    CloseByException("Some error in Echo server...");
+    ResetByException("Some error in Echo server...");
     return 0;
 }
 //---------------------------------------------------------------------------
@@ -8167,7 +8170,7 @@ int CMaaUnivServer::Notify_Write()
 //---------------------------------------------------------------------------
 int CMaaUnivServer::Notify_Error()
 {
-    CloseByException("Some error in listened socket...\n");
+    ResetByException("Some error in listened socket...\n");
     return 0;
 }
 //---------------------------------------------------------------------------
@@ -10001,6 +10004,7 @@ CMaaWakeUpPair::CMaaWakeUpPair(CMaaFdSockets *pFdSockets)
     {
         //      fprintf(f, "CMaaWakeUpPair::CMaaWakeUpPair(): catch(...)\n");
     }
+    /*
     try
     {
 #ifdef TL_EPOLL_SOCKETPAIR
@@ -10015,6 +10019,7 @@ CMaaWakeUpPair::CMaaWakeUpPair(CMaaFdSockets *pFdSockets)
     catch(...)
     {
     }
+    */
     //fclose(f);
     AddFdSocket();
     ChangeFdModeEx(eRead|eExcept|eDisableWrite);
@@ -10142,6 +10147,7 @@ int CMaaWakeUpPair::Notify_Read()
         ChangeFdMode(eDisableEventRead);
 #endif
     }
+    //catch (XTOOSockClose&) {}
     catch(XTOOSockErr &e)
     {
         if  (bLocked)

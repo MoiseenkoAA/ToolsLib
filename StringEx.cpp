@@ -13003,6 +13003,10 @@ CMaaString CMaaString::FromDisplayedHex(bool *pbErr0) const noexcept(noexcept_ne
     bool b;
     pbErr0 = pbErr0 ? pbErr0 : &b;
     *pbErr0 = false;
+    if (IsEmpty())
+    {
+        return CMaaStringZ;
+    }
     CMaaString Result;
     const int len = Length();
     if  (len % 2)
@@ -14702,7 +14706,7 @@ CMaaString Unicode32String(const char32_t * pText, int Len, int_ AddRemLastCh, b
 CMaaString UnicodeToUtf8(const CMaaString &Text, int_ AddRemLastCh) noexcept // (noexcept_new)
 {
     int l = Text.GetLength();
-    if  (l % 2)
+    if (l % 2 || !l)
     {
         return CMaaStringZ;
     }
@@ -14859,7 +14863,7 @@ CMaaString Unicode32ToUtf8(const char32_t * pText, int Len, int_ AddRemLastCh) n
 CMaaString UnicodeToUnicodeBigEndian(const CMaaString &Text) noexcept(noexcept_new)
 {
     int l = Text.GetLength();
-    if  (l % 2)
+    if (l % 2 || !l)
     {
         return CMaaStringZ;
     }
@@ -14895,17 +14899,15 @@ CMaaString wchar_t_ToUtf8(const wchar_t * pText, int Len, int_ AddRemLastCh) noe
 
 CMaaString UnicodeToAnsi(const CMaaString &Text, bool RemoveLastNullChar, _dword cp) noexcept
 {
-    CMaaString Result;
+    int l = (warning_int)Text.Length();
+    if (l % 2 || !l)
+    {
+        return CMaaStringZ;
+    }
+    l /= 2;
 
     try
     {
-        int l = (warning_int)Text.Length();
-        if  (l % 2)
-        {
-            throw 1;
-        }
-        l /= 2;
-
         const _WC_ * w = (const _WC_ *)(const char *)Text;
 
         CMaaPtr_<char, 1> Buffer (4 * l + 40);
@@ -14961,16 +14963,20 @@ CMaaString UnicodeToAnsi(const CMaaString &Text, bool RemoveLastNullChar, _dword
                 }
             }
         }
-        Result = CMaaString(Buffer, l);
+        return CMaaString(Buffer, l);
     }
     catch(...)
     {
     }
-    return Result;
+    return CMaaStringZ;
 }
 
 CMaaString AnsiToUnicode(const CMaaString &Text, bool AddTerminatingNullChar, _dword cp) noexcept
 {
+    if (Text.IsEmpty())
+    {
+        return CMaaStringZ;
+    }
     if  (cp == (_dword)-2)
     {
         if  (Text.Utf8SpecificCharsCount() > 0 && Text.Utf8PartOfCharsLength() > Text.RussianAscii1251CharsCount())
@@ -14986,7 +14992,6 @@ CMaaString AnsiToUnicode(const CMaaString &Text, bool AddTerminatingNullChar, _d
             cp = 0;
         }
     }
-    CMaaString Result;
     try
     {
         int l = Text.Length() + (AddTerminatingNullChar ? 1 : 0);
@@ -15022,12 +15027,12 @@ CMaaString AnsiToUnicode(const CMaaString &Text, bool AddTerminatingNullChar, _d
                 w[i] = UnicodeChar;
             }
         }
-        Result = CMaaString(w, l * (int_)sizeof(_WC_), CMaaString::eUtf16Flag);
+        return CMaaString(w, l * (int_)sizeof(_WC_), CMaaString::eUtf16Flag);
     }
     catch(...)
     {
     }
-    return Result;
+    return CMaaStringZ;
 }
 
 //-----------------------------------------------------------------------------------------------

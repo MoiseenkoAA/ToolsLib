@@ -996,7 +996,7 @@ int CMaaTcpFileConnection::Notify_Write()
     return Ret;
 }
 
-int CMaaTcpFileConnection::Notify_PreDeletingByException()
+int CMaaTcpFileConnection::Notify_PreDeletingByException(bool /*bGraceful*/)
 {
     return 0;
 }
@@ -1098,7 +1098,7 @@ int CMaaTcpFileConnection::Notify_Error()
         m_pHandler->m_ev._Set;
     }
     Locker_UnLock;
-    return CloseByException("Error");
+    return ResetByException("Error");
 }
 
 int CMaaTcpFileConnection::Notify_Connected(_IP /*Ip*/, _Port /*Port*/, const char * /*DnsName*/)
@@ -3159,7 +3159,7 @@ int CMaaTcpFileServer::Notify_Error()
         m_pHandler->m_ev._Set;
     }
     Locker_UnLock;
-    return CloseByException("Some error in listened socket...\n");
+    return ResetByException("Some error in listened socket...\n");
 }
 //---------------------------------------------------------------------------
 CMaaString CMaaTcpFileServer::GetConnectionName() noexcept

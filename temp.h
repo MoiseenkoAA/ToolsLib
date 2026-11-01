@@ -68,7 +68,7 @@
 #endif
 
 #if defined(_WIN32) && !defined(TOOLSLIB_SINGLE_THREAD)
-//#define TOOLSLIB_IOCP
+#define TOOLSLIB_IOCP
 #endif
 
 #define TOOLSLIB_DELETE_UNSAFE

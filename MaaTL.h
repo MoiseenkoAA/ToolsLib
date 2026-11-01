@@ -5662,7 +5662,7 @@ public:
     struct DECLSPEC_ALIGN(MEMORY_ALLOCATION_ALIGNMENT) Node
     {
         SLIST_ENTRY Link;
-        T m_Buffer;
+        char m_Buffer[sizeof(T)];
     };
     DECLSPEC_ALIGN(MEMORY_ALLOCATION_ALIGNMENT)
         SLIST_HEADER m;
@@ -5772,18 +5772,47 @@ public:
             }
         }
         ++m_Ref;
-        T* p = &((Node*)CONTAINING_RECORD(item, Node, Link))->m_Buffer;
-        p->Init(); //ZeroMemory(p, sizeof(T));
+        T* p = (T *)(((Node*)CONTAINING_RECORD(item, Node, Link))->m_Buffer);
+        ::new_(p, T);
         return p;
     }
     void Put(T * p) noexcept
     {
         if (p)
         {
+            p->~T();
             Node* item = (Node*)((char*)p - offsetof(Node, m_Buffer));
             InterlockedPushEntrySList(&m, &(item->Link));
             --m_Ref;
         }
+    }
+    T* GetNE() noexcept
+    {
+        PSLIST_ENTRY item = InterlockedPopEntrySList(&m);
+        while (!item)
+        {
+            Locker lk;
+            item = InterlockedPopEntrySList(&m);
+            if (!item)
+            {
+                try
+                {
+                    if (Alloc() < 0)
+                    {
+                        return nullptr;
+                    }
+                }
+                catch (...)
+                {
+                    return nullptr;
+                }
+                item = InterlockedPopEntrySList(&m);
+            }
+        }
+        ++m_Ref;
+        T* p = (T*)(((Node*)CONTAINING_RECORD(item, Node, Link))->m_Buffer);
+        ::new_(p, T);
+        return p;
     }
     void CheckedFree() noexcept // unsafe
     {

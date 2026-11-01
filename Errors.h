@@ -265,8 +265,7 @@ private:
 class CMaaSocket
 {
 public:
-    //int Notify_PreDeletingByExeption() { return 0; }
-    int Notify_PreDeletingByException() { return 0; }
+    int Notify_PreDeletingByException(bool bGraceful) { return 0; }
 };
 #endif
 
@@ -388,13 +387,7 @@ public:
 struct ToolsExport XTOOSockErr : public XTOOError
 {
     XTOOSockErr(const char* Msg, CMaaSocket* pSock, const char* pConnName = nullptr, int Err = -1, int _IsDnsError = 0);
-#ifdef TOOLSLIB_IOCP
-    XTOOSockErr(int, const char* Msg, CMaaIOCPSocket* pSock, const char* pConnName, int Err = -1, int _IsDnsError = 0);
-#endif
     CMaaSocket * GetSock() const noexcept;
-#ifdef TOOLSLIB_IOCP
-    CMaaIOCPSocket* GetIOCPSock() const noexcept;
-#endif
 
     void Eat() noexcept;
 
@@ -407,20 +400,39 @@ struct ToolsExport XTOOSockErr : public XTOOError
 struct ToolsExport XTOOSockDnsErr : public XTOOSockErr
 {
     XTOOSockDnsErr(const char * Msg, CMaaSocket * pSock, const char * pConnName = nullptr);
-#ifdef TOOLSLIB_IOCP
-    XTOOSockDnsErr(int, const char* Msg, CMaaIOCPSocket* pSock, const char* pConnName = nullptr);
-#endif
 };
 
 struct ToolsExport XTOOSockClose : public XTOOError
 {
     XTOOSockClose(CMaaSocket * pSock);
     CMaaSocket* GetSock() const noexcept;
-#ifdef TOOLSLIB_IOCP
-    XTOOSockClose(CMaaIOCPSocket* pSock);
-    CMaaIOCPSocket* GetIOCPSock() const noexcept;
-#endif
 };
+
+#ifdef TOOLSLIB_IOCP
+struct ToolsExport XTOOIOCPSockErr : public XTOOError
+{
+    XTOOIOCPSockErr(const char* Msg, CMaaIOCPSocket* pSock, const char* pConnName = nullptr, int Err = -1, int _IsDnsError = 0);
+    CMaaIOCPSocket* GetSock() const noexcept;
+
+    void Eat() noexcept;
+
+    //     XTOOSockErr ( const XTOOSockErr & That );
+    //     XTOOSockErr & operator = ( const XTOOSockErr & That );
+    int IsDnsError() const noexcept;
+    int GetErrorCode() const noexcept;
+};
+
+struct ToolsExport XTOOIOCPSockDnsErr : public XTOOIOCPSockErr
+{
+    XTOOIOCPSockDnsErr(const char* Msg, CMaaIOCPSocket* pSock, const char* pConnName = nullptr);
+};
+
+struct ToolsExport XTOOIOCPSockClose : public XTOOError
+{
+    XTOOIOCPSockClose(CMaaIOCPSocket* pSock);
+    CMaaIOCPSocket* GetSock() const noexcept;
+};
+#endif
 
 struct ToolsExport XTOOLastError : public XTOOError
 {

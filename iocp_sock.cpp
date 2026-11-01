@@ -97,6 +97,8 @@ static int DebugLevel = 0;
 LPFN_ACCEPTEX gfnAcceptEx = nullptr;
 LPFN_CONNECTEX gfnConnectEx = nullptr;
 
+DEF_ALLOCATOR(CMaaIOCPTcpSocket)
+
 // Вспомогательная функция для загрузки расширений API
 bool LoadWinsockExtensions()//SOCKET sock)
 {
@@ -122,6 +124,29 @@ DEF_ALLOCATOR(CMaaIOCPSockThread::SCmd)
 DEF_ALLOCATOR(CMaaIOCPSockThread)
 //DEF_ALLOCATOR(CMaaFdSockets)
 //---------------------------------------------------------------------------
+CMaaIOCPSockThread* gpIOCPSockThread = nullptr;
+//---------------------------------------------------------------------------
+BOOL CMaaIOCP::PostNewAccept(AcceptContext& a)
+{
+    // Для поддержки Dual-Stack аксепт-сокет обязан быть AF_INET6
+    a.acceptSock = a.listenSock->CreateAcceptSocket(); // WSASocket(domain, SOCK_STREAM, IPPROTO_TCP, NULL, 0, WSA_FLAG_OVERLAPPED);
+    if (!a.acceptSock) // == INVALID_SOCKET)
+    {
+        return FALSE;
+    }
+    DWORD bytesReceived = 0; // a.bytesReceived = 0;
+    memset(&a.overlapped, 0, sizeof(WSAOVERLAPPED));
+    const BOOL rc = gfnAcceptEx(a.listenSock->m_Socket, a.acceptSock->m_Socket, a.buffer, 0, a.listenSock->m_domain == AF_INET6 ? sizeof(SOCKADDR_IN6) + 16 : sizeof(SOCKADDR_IN) + 16, a.listenSock->m_domain == AF_INET6 ? sizeof(SOCKADDR_IN6) + 16 : sizeof(SOCKADDR_IN) + 16, &bytesReceived, &a.overlapped);
+    if (!rc && WSAGetLastError() != ERROR_IO_PENDING)
+    {
+        delete a.acceptSock; // closesocket(a.acceptSock);
+        a.acceptSock = nullptr; // a.acceptSock = INVALID_SOCKET;
+        return FALSE;
+    }
+    ++a.listenSock->m_AcceptingCount;
+    return TRUE;
+}
+//---------------------------------------------------------------------------
 CMaaIOCPSockThread::CMaaIOCPSockThread(CMaaIOCPSockThread * pParent)
 :   m_Refs(0),
     m_WakeUpFlags(0),
@@ -131,6 +156,7 @@ CMaaIOCPSockThread::CMaaIOCPSockThread(CMaaIOCPSockThread * pParent)
     {
         m_hIOCP = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 0);
         LoadWinsockExtensions();
+        gpIOCPSockThread = this;
     }
     else
     {
@@ -245,6 +271,10 @@ CMaaIOCPSockThread::~CMaaIOCPSockThread()
     //}
 
     //Locker_UnLock;
+    if (gpIOCPSockThread == this)
+    {
+        gpIOCPSockThread = nullptr;
+    }
 }
 
 void CMaaIOCPSockThread::WakeUpChildThreads() noexcept
@@ -304,7 +334,7 @@ unsigned CMaaIOCPSockThread::Run()
         //printf("catch(\"%s\");\n", Msg);
         XTOOWsaErr  WsaErr;
         XTOOErrno   Errno;
-        XTOOSockErr ErrMsg(Msg, nullptr);
+        XTOOIOCPSockErr ErrMsg(Msg, nullptr);
         Ret = 1;
     }
     catch (XTOOError&/*x*/)
@@ -442,7 +472,8 @@ bool CMaaIOCPSockThread::Process1()
             */
             //if (m_pParent || gSockThreads <= 1)
             {
-                CheckPoint(100);
+                WorkProcess();
+                CheckPoint(0);
             }
         }
         else
@@ -515,6 +546,397 @@ bool CMaaIOCPSockThread::Process1()
     return false;
 }
 //---------------------------------------------------------------------------
+CMaaNetBuffer<CMaaIOCP::IOContext> sBufferPool;
+//---------------------------------------------------------------------------
+CMaaIOCP::IOContext* CMaaIOCP::AllocateIOContext() noexcept
+{
+    return sBufferPool.GetNE();
+}
+//---------------------------------------------------------------------------
+void CMaaIOCP::FreeIOContext(IOContext* ctx) noexcept
+{
+    sBufferPool.Put(ctx);
+}
+//---------------------------------------------------------------------------
+CMaaIOCP::ProxySession::ProxySession() noexcept
+{
+    clientSock = nullptr; // INVALID_SOCKET;
+    serverSock = nullptr; // INVALID_SOCKET;
+    refCount = 1;
+    //InitializeCriticalSection(&session->lock);
+    memset(&connectOverlapped, 0, sizeof(WSAOVERLAPPED));
+    activeStreams = 2;
+}
+//---------------------------------------------------------------------------
+bool CMaaIOCP::ProxySession::CloseSockets() noexcept
+{
+    //EnterCriticalSection(&session->lock);
+    lock.lock();
+    delete clientSock; clientSock = nullptr;
+    //if (clientSock != INVALID_SOCKET)
+    //{
+    //    closesocket(clientSock);
+    //    clientSock = INVALID_SOCKET;
+    //}
+    delete serverSock; serverSock = nullptr;
+    //if (serverSock != INVALID_SOCKET)
+    //{
+    //    closesocket(serverSock);
+    //    serverSock = INVALID_SOCKET;
+    //}
+    lock.unlock();
+    //LeaveCriticalSection(&session->lock);
+    return true;
+}
+//---------------------------------------------------------------------------
+bool CMaaIOCP::ProxySession::Release() noexcept
+{
+    if (!--refCount)
+    {
+        CloseSockets();
+        //DeleteCriticalSection(&session->lock);
+        //free(session);
+        delete this;
+        __utf8_printf(u8"[Proxy]~ Сессия завершена. Память очищена.\n");
+    }
+    return true;
+}
+//---------------------------------------------------------------------------
+// --- Запуск асинхронного чтения ---
+BOOL CMaaIOCP::ProxySession::PostRead(CMaaIOCPTcpSocket* src, CMaaIOCPTcpSocket* dst)
+{
+    IOContext* ctx = AllocateIOContext(); // BufferPool.Get();
+    if (!ctx)
+    {
+        return FALSE;
+    }
+
+    ctx->opType = OP_READ;
+    ctx->srcSock = src;
+    ctx->dstSock = dst;
+    ctx->sessionPtr = this;
+    ctx->wsaBuf.buf = ctx->data;
+    ctx->wsaBuf.len = 0;// BUF_SIZE;
+    ctx->flags = 0;
+
+    ++refCount;
+    if (WSARecv(ctx->srcSock->m_Socket, &ctx->wsaBuf, 1, NULL, &ctx->flags, &ctx->overlapped, NULL) == SOCKET_ERROR)
+    {
+        if (WSAGetLastError() != WSA_IO_PENDING)
+        {
+            FreeIOContext(ctx);
+            --refCount;
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+//---------------------------------------------------------------------------
+BOOL CMaaIOCP::ProxySession::OnDelete(CMaaIOCPTcpSocket* s) noexcept
+{
+    BOOL bRet = false;
+    if (s)
+    {
+        lock.lock();
+        if (serverSock == s)// != INVALID_SOCKET)
+        {
+            serverSock = nullptr;
+            bRet = true;
+        }
+        else if (clientSock == s)// != INVALID_SOCKET)
+        {
+            clientSock = nullptr;
+            bRet = true;
+        }
+        lock.unlock();
+    }
+    return bRet;
+}
+//---------------------------------------------------------------------------
+bool CMaaIOCPSockThread::WorkProcess()
+{
+    DWORD bytesTransferred = 0;
+    ULONG_PTR completionKey = 0;
+    LPOVERLAPPED lpOverlapped = NULL;
+
+    //while (TRUE) 
+    {
+        const BOOL res = GetQueuedCompletionStatus(m_hIOCP, &bytesTransferred, &completionKey, &lpOverlapped, 1000);// INFINITE);
+        if (!res && !lpOverlapped)
+        {
+            //continue;
+            return true;
+        }
+
+        // 1. ОБРАБОТКА СИСТЕМНЫХ СОБЫТИЙ: AcceptEx / ConnectEx
+        if (completionKey == 0)
+        {
+            if (lpOverlapped && ((AcceptContext*)lpOverlapped)->opType == OP_ACCEPT)
+            {
+                AcceptContext* acceptCtx = (AcceptContext*)lpOverlapped;
+                --acceptCtx->listenSock->m_AcceptingCount;
+                CMaaIOCPTcpSocket* clientSock = acceptCtx->listenSock->CreateAcceptSocket(acceptCtx->acceptSock);
+                PostNewAccept(*acceptCtx);
+
+                setsockopt(clientSock->m_Socket, SOL_SOCKET, SO_UPDATE_ACCEPT_CONTEXT, (char*)&acceptCtx->listenSock->m_Socket, sizeof(SOCKET));
+
+                BOOL chNoDelay = TRUE;
+                setsockopt(clientSock->m_Socket, IPPROTO_TCP, TCP_NODELAY, (const char*)&chNoDelay, sizeof(chNoDelay));
+                struct linger chLinger = { 1, 5 };
+                setsockopt(clientSock->m_Socket, SOL_SOCKET, SO_LINGER, (const char*)&chLinger, sizeof(chLinger));
+
+                ProxySession* newSession = TL_NEW ProxySession;
+                if (!newSession)
+                {
+                    delete clientSock; // closesocket(clientSock);
+                    //continue;
+                    return true;
+                }
+                newSession->clientSock = clientSock;
+
+                struct addrinfo hints;
+                struct addrinfo* resAddr = NULL;
+                ZeroMemory(&hints, sizeof(hints));
+                hints.ai_family = AF_UNSPEC;
+                hints.ai_socktype = SOCK_STREAM;
+                hints.ai_protocol = IPPROTO_TCP;
+
+                if (getaddrinfo("45.150.239.36", "80", &hints, &resAddr) == 0)
+                {
+                    newSession->serverSock = clientSock->CreateConnectSocket();// WSASocket(resAddr->ai_family, SOCK_STREAM, IPPROTO_TCP, NULL, 0, WSA_FLAG_OVERLAPPED);
+                    if (!newSession->serverSock)
+                    {
+                        newSession->CloseSockets();
+                        newSession->Release();
+                    }
+                    else
+                    {
+                        CreateIoCompletionPort((HANDLE)newSession->serverSock->m_Socket, gpIOCPSockThread->m_hIOCP, (ULONG_PTR)newSession, 0);
+
+                        BOOL srvNoDelay = TRUE;
+                        setsockopt(newSession->serverSock->m_Socket, IPPROTO_TCP, TCP_NODELAY, (const char*)&srvNoDelay, sizeof(srvNoDelay));
+                        setsockopt(newSession->serverSock->m_Socket, SOL_SOCKET, SO_LINGER, (const char*)&chLinger, sizeof(chLinger));
+
+                        if (resAddr->ai_family == AF_INET)
+                        {
+                            SOCKADDR_IN localAddr4;
+                            ZeroMemory(&localAddr4, sizeof(localAddr4));
+                            localAddr4.sin_family = AF_INET;
+                            //localAddr4.sin_addr.s_addr/*S_un.S_addr*/ = htonl(IPA(192, 168, 1, 28));
+                            //static std::atomic<unsigned short> port = 12000;
+                            //localAddr4.sin_port = htons(++port);
+                            // INADDR_ANY, 0 };
+                            ::bind(newSession->serverSock->m_Socket, (SOCKADDR*)&localAddr4, sizeof(localAddr4));
+                        }
+                        else
+                        {
+                            SOCKADDR_IN6 localAddr6;
+                            ZeroMemory(&localAddr6, sizeof(localAddr6));
+                            localAddr6.sin6_family = AF_INET6;
+                            localAddr6.sin6_addr = in6addr_any;
+                            ::bind(newSession->serverSock->m_Socket, (SOCKADDR*)&localAddr6, sizeof(localAddr6));
+                        }
+
+                        CreateIoCompletionPort((HANDLE)newSession->clientSock->m_Socket, gpIOCPSockThread->m_hIOCP, (ULONG_PTR)newSession, 0);
+
+                        newSession->connectOverlapped.Internal = (ULONG_PTR)OP_CONNECT;
+                        ++newSession->refCount;
+
+                        //SOCKET s = newSession->serverSock->m_Socket;
+                        if (!gfnConnectEx(newSession->serverSock->m_Socket, resAddr->ai_addr, (int)resAddr->ai_addrlen, NULL, 0, NULL, &newSession->connectOverlapped) && WSAGetLastError() != ERROR_IO_PENDING)
+                        {
+                            newSession->CloseSockets();
+                            newSession->Release();
+                        }
+                        /*
+                        else
+                        {
+                            if (resAddr->ai_family == AF_INET)
+                            {
+                                struct sockaddr_in l, r;
+                                memset(&l, 0, sizeof(l));
+                                memset(&r, 0, sizeof(r));
+                                socklen_t len;
+                                len = sizeof(l);
+                                int ll = getsockname(s, (struct sockaddr*)&l, &len);
+                                len = sizeof(r);
+                                int rr = getpeername(s, (struct sockaddr*)&r, &len);
+                                __utf8_printf("lpfnConnectEx: // %d/%d: %I:%d --> %I:%d\n", ll, rr, ntohl(l.sin_addr.s_addr), ntohs(l.sin_port), ntohl(r.sin_addr.s_addr), ntohs(r.sin_port));
+                            }
+                        }
+                        */
+                    }
+                    freeaddrinfo(resAddr);
+                }
+                else
+                {
+                    newSession->CloseSockets();
+                }
+                newSession->Release();
+            }
+            //continue;
+            return true;
+        }
+
+        ProxySession* session = (ProxySession*)completionKey;
+
+        // 2. ОБРАБОТКА СИСТЕМНОГО СОБЫТИЯ: Завершение асинхронного ConnectEx
+        if (lpOverlapped == &session->connectOverlapped)
+        {
+            if (res)
+            {
+                setsockopt(session->serverSock->m_Socket, SOL_SOCKET, SO_UPDATE_CONNECT_CONTEXT, NULL, 0);
+                if (!session->PostRead(session->clientSock, session->serverSock) || !session->PostRead(session->serverSock, session->clientSock))
+                {
+                    session->CloseSockets();
+                }
+            }
+            else
+            {
+                session->CloseSockets();
+            }
+            session->Release();
+            //continue;
+            return true;
+        }
+
+        // --- 3. ОБРАБОТКА ДИНАМИЧЕСКИХ КОНТЕКСТОВ ТРАФИКА (READ / WRITE) ---
+        IOContext* ctx = (IOContext*)lpOverlapped;
+
+        // ПРАВИЛЬНОЕ И БЕЗОПАСНОЕ ЗАКРЫТИЕ СТРИМОВ
+        if (!res)// || bytesTransferred == 0)
+        {
+            if (session)
+            {
+#if 0
+                // Если это легитимный FIN-пакет от одной из сторон
+                if (res && bytesTransferred == 0 && ctx->opType == OP_READ)
+                {
+                    __utf8_printf(u8"[Proxy]f Получен FIN-пакет. Закрываем текущее плечо сокета...\n");
+
+                    //EnterCriticalSection(&session->lock);
+                    session->lock.lock();
+                    if (ctx->srcSock == session->serverSock && session->clientSock)// != INVALID_SOCKET)
+                    {
+                        shutdown(session->clientSock->m_Socket, SD_SEND); // Транслируем FIN клиенту
+                    }
+                    else if (ctx->srcSock == session->clientSock && session->serverSock)// != INVALID_SOCKET)
+                    {
+                        shutdown(session->serverSock->m_Socket, SD_SEND); // Транслируем FIN серверу
+                    }
+                    session->lock.unlock();
+                    //LeaveCriticalSection(&session->lock);
+
+                    // Уменьшаем количество активных стримов. 
+                    // Если это был последний работающий стрим — уничтожаем сокеты целиком
+                    if (!--session->activeStreams)
+                    {
+                        session->CloseSockets();
+                    }
+                }
+                else
+#endif
+                {
+                    // Если это аппаратная ошибка сокета (res == FALSE) — рубим сессию сразу
+                    session->CloseSockets();
+                }
+
+                FreeIOContext(ctx);
+                session->Release();
+            }
+            //continue;
+            return true;
+        }
+
+        // Строгий асинхронный пинг-понг
+        switch (ctx->opType)
+        {
+        case OP_READ:
+            {
+                int r = recv(ctx->srcSock->m_Socket, ctx->data, BUF_SIZE, 0);
+                if (r < 0 || r == 0)
+                {
+                    if (session)
+                    {
+                        // Если это легитимный FIN-пакет от одной из сторон
+                        if (!r)//res && bytesTransferred == 0 && ctx->opType == OP_READ)
+                        {
+                            __utf8_printf(u8"[Proxy]F Получен FIN-пакет. Закрываем текущее плечо сокета...\n");
+
+                            //EnterCriticalSection(&session->lock);
+                            session->lock.lock();
+                            if (ctx->srcSock == session->serverSock && session->clientSock)// != INVALID_SOCKET)
+                            {
+                                shutdown(session->clientSock->m_Socket, SD_SEND); // Транслируем FIN клиенту
+                            }
+                            else if (ctx->srcSock == session->clientSock && session->serverSock)// != INVALID_SOCKET)
+                            {
+                                shutdown(session->serverSock->m_Socket, SD_SEND); // Транслируем FIN серверу
+                            }
+                            session->lock.unlock();
+                            //LeaveCriticalSection(&session->lock);
+
+                            // Уменьшаем количество активных стримов. 
+                            // Если это был последний работающий стрим — уничтожаем сокеты целиком
+                            if (!--session->activeStreams)
+                            {
+                                session->CloseSockets();
+                            }
+                        }
+                        else
+                        {
+                            // Если это аппаратная ошибка сокета (res == FALSE) — рубим сессию сразу
+                            session->CloseSockets();
+                        }
+
+                        FreeIOContext(ctx);
+                        session->Release();
+                    }
+                    //break;
+                    return true;
+                }
+                //bytesTransferred = r;
+                ctx->opType = OP_WRITE;
+                ctx->wsaBuf.len = r; // = bytesTransferred;
+
+                if (WSASend(ctx->dstSock->m_Socket, &ctx->wsaBuf, 1, &ctx->bytesSent, 0, &ctx->overlapped, NULL) == SOCKET_ERROR)
+                {
+                    if (WSAGetLastError() != WSA_IO_PENDING)
+                    {
+                        session->CloseSockets();
+                        FreeIOContext(ctx);
+                        session->Release();
+                    }
+                }
+                break;
+            }
+        case OP_WRITE:
+            {
+                //SOCKET originalSrc = ctx->srcSock;
+                //SOCKET originalDst = ctx->dstSock;
+                CMaaIOCPTcpSocket* originalSrc = ctx->srcSock;
+                CMaaIOCPTcpSocket* originalDst = ctx->dstSock;
+
+                FreeIOContext(ctx);
+
+                // Возобновляем чтение на источнике.
+                // Если сокет источника уже прислал FIN, функция PostRead вернет FALSE, 
+                // так как сокет полузакрыт, и мы безопасно проигнорируем этот шаг.
+                if (!session->PostRead(originalSrc, originalDst))
+                {
+                    // Не паникуем и не закрываем сокеты здесь — закрытие произойдет штатно через bytesTransferred == 0
+                }
+
+                session->Release();
+                break;
+            }
+        default:
+            break;
+        }
+    }
+    return true;
+    //return 0;
+}
 //---------------------------------------------------------------------------
 CMaaIOCPSocket::CMaaIOCPSocket(/*CMaaFdSockets* pFdSockets,*/ int af, int type, int protocol)
 //    : CMaaFdSocket(pFdSockets)
@@ -522,7 +944,7 @@ CMaaIOCPSocket::CMaaIOCPSocket(/*CMaaFdSockets* pFdSockets,*/ int af, int type, 
     /*m_ModeChangeItem.m_pItem =*/ m_ListItem.m_pItem = this;
     if ((m_Socket = WSASocket(m_domain = af, type, protocol, NULL, 0, WSA_FLAG_OVERLAPPED)) == INVALID_SOCKET)
     {
-        Error("socket()");
+        Error("WSASocket()");
     }
 }
 //---------------------------------------------------------------------------
@@ -539,12 +961,12 @@ CMaaIOCPSocket::~CMaaIOCPSocket()
 //---------------------------------------------------------------------------
 void CMaaIOCPSocket::Error(const char* msg)
 {
-    throw XTOOSockErr(msg, nullptr, GetConnectionName());
+    throw XTOOIOCPSockErr(msg, nullptr, GetConnectionName());
 }
 //---------------------------------------------------------------------------
 void CMaaIOCPSocket::StaticError(const char* msg)
 {
-    throw XTOOSockErr(msg, nullptr, nullptr);
+    throw XTOOIOCPSockErr(msg, nullptr, nullptr);
 }
 //---------------------------------------------------------------------------
 int CMaaIOCPSocket::GetDomainSock() const noexcept
@@ -591,17 +1013,20 @@ void CMaaIOCPSocket::SwapSockets(SOCKET & s, int& d) noexcept // domain
 //---------------------------------------------------------------------------
 int CMaaIOCPSocket::CloseByException(const char* msg)
 {
-    //printf("CMaaIOCPSocket::CloseByExeption('%s') %s\n", msg, (const char *)GetConnectionName()); fflush(stdout);
-
-    Notify_PreClosingByException(msg);
-    // ending connection
-    //DeleteSocket Err ( msg, this );
-    //throw Err;
-    throw XTOOSockErr(-1, msg, this, GetConnectionName());
+    msg && msg[0] && Notify_PreClosingByException(msg);
+    throw XTOOIOCPSockErr(msg, this, GetConnectionName(), 0);
+    //throw XTOOIOCPSockClose(this);
     return 0;// eDisableAll;
 }
 //---------------------------------------------------------------------------
-int CMaaIOCPSocket::Notify_PreDeletingByException()
+int CMaaIOCPSocket::ResetByException(const char* msg)
+{
+    Notify_PreClosingByException(msg);
+    throw XTOOIOCPSockErr(msg, this, GetConnectionName());
+    return 0;// eDisableAll;
+}
+//---------------------------------------------------------------------------
+int CMaaIOCPSocket::Notify_PreDeletingByException(bool /*bGraceful*/)
 {
     return 0;
 }
@@ -645,7 +1070,7 @@ int CMaaIOCPSocket::Notify_Connected6(_byte* /*Ip6*/, _Port /*Port*/, const char
 //---------------------------------------------------------------------------
 int CMaaIOCPSocket::Notify_Error()
 {
-    return CloseByException("Some socket error occured");
+    return ResetByException("Some socket error occured");
 }
 //---------------------------------------------------------------------------
 int CMaaIOCPSocket::Notify_Accepted(_IP /*IpFrom*/, _Port /*Port*/)
@@ -710,7 +1135,7 @@ _IP CMaaIOCPSocket::GetHostByName(const char* DnsName, _Port * pPort, _IP * pAll
         if (!h)
         {
             txt.Format("gethostbyname(\"%S\")", &txt);
-            throw XTOOSockDnsErr(txt, nullptr, GetConnectionName());
+            throw XTOOIOCPSockDnsErr(txt, nullptr, GetConnectionName());
             //Error ( txt );
             return 0;
         }
@@ -737,7 +1162,7 @@ char* CMaaIOCPSocket::GetHostByAddr(_IP Ip, char* DnsName)
     {
         CMaaString txt;
         txt.Format("gethostbyaddrname (\"%I\")", Ip);
-        throw XTOOSockDnsErr(txt, nullptr, GetConnectionName());
+        throw XTOOIOCPSockDnsErr(txt, nullptr, GetConnectionName());
         //Error ( txt );
         return 0;
     }
@@ -795,7 +1220,7 @@ _byte* CMaaIOCPSocket::GetHostByName6(_byte * RetIp, const char* DnsName, _Port 
         if (!h)
         {
             txt.Format("ipv6 CMaa_gethostbyname2(\"%S\")", &txt);
-            throw XTOOSockDnsErr(txt, nullptr, GetConnectionName());
+            throw XTOOIOCPSockDnsErr(txt, nullptr, GetConnectionName());
             //Error ( txt );
             return 0;
         }
@@ -816,7 +1241,7 @@ _byte* CMaaIOCPSocket::GetHostByName6(_byte * RetIp, const char* DnsName, _Port 
         if (!h)
         {
             txt.Format("ipv6 gethostbyname2(\"%S\")", &txt);
-            throw XTOOSockDnsErr(txt, nullptr, GetConnectionName());
+            throw XTOOIOCPSockDnsErr(txt, nullptr, GetConnectionName());
             //Error ( txt );
             return 0;
         }
@@ -847,7 +1272,7 @@ char* CMaaIOCPSocket::GetHostByAddr6(_byte * Ip6, char* DnsName)
     {
         CMaaString txt;
         txt.Format("gethostbyaddrname (\"%J\")", Ip6);
-        throw XTOOSockDnsErr(txt, nullptr, GetConnectionName());
+        throw XTOOIOCPSockDnsErr(txt, nullptr, GetConnectionName());
         //Error ( txt );
         return 0;
     }
@@ -859,7 +1284,7 @@ char* CMaaIOCPSocket::GetHostByAddr6(_byte * Ip6, char* DnsName)
 int CMaaIOCPSocket::Close()
 {
     //shutdown(m_Socket, 0);
-    throw XTOOSockClose(this);
+    throw XTOOIOCPSockClose(this);
     //return CloseByException("Closing connection");
 }
 //---------------------------------------------------------------------------
@@ -895,6 +1320,18 @@ CMaaIOCPTcpSocket::CMaaIOCPTcpSocket(/*CMaaFdSockets* pFdSockets,*/ int domain) 
 }
 CMaaIOCPTcpSocket::~CMaaIOCPTcpSocket()
 {
+    if (m_pAcceptContext)
+    {
+        if (m_Socket != INVALID_SOCKET)
+        {
+            closesocket(m_Socket); m_Socket = INVALID_SOCKET;
+            while (m_AcceptingCount > 0)
+            {
+                Sleep(10);
+            }
+        }
+        delete[] m_pAcceptContext;
+    }
 }
 //---------------------------------------------------------------------------
 bool CMaaIOCPTcpSocket::DisableNagleAlgoritm(bool bDisable, SOCKET s) const noexcept
@@ -987,7 +1424,7 @@ int CMaaIOCPTcpSocket::SendData(const void* Buffer, int Size)
         {
             if (dw != WSAEWOULDBLOCK)
             {
-                CloseByException("send()");
+                ResetByException("send()");
             }
             // 27.07.2012 one cycle, break
             Total = Total > 0 ? Total : -1;
@@ -1095,7 +1532,7 @@ int CMaaIOCPTcpSocket::RecvData(void* Buffer, int Size)
 #endif
                 //if   ( WSAGetLastError () != WSAEWOULDBLOCK )
             {
-                CloseByException("recv()");
+                ResetByException("recv()");
                 //vAsyncMsg ( m_Socket, FD_READ, err );
             }
             break;
@@ -1588,28 +2025,22 @@ int CMaaIOCPTcpSocket::Bind6(_Port Port, const _byte * Ip6, bool bReuse)
     return 0;
 }
 //---------------------------------------------------------------------------
-int CMaaIOCPTcpSocket::Bind6(CMaaString strIpPort, bool bReuse)
+int CMaaIOCPTcpSocket::Bind6(const CMaaString& strIpPort, bool bReuse)
 {
-    _byte BindIp[16];
-    memset(BindIp, 0, sizeof(BindIp));
+    _IP6 BindIp;
     int Port = 0;
-    int trailer_pos = CMaaIpToLongEx(strIpPort, BindIp, ":");
-
-    strIpPort = strIpPort.RefMid(trailer_pos > 0 ? trailer_pos + 1 : 1);
-    strIpPort.sscanfInt(&Port);
-
-    return Bind6(Port, BindIp, strIpPort.LastChar() == 'r');
+    const int trailer_pos = CMaaIpToLongEx(strIpPort, BindIp.ptr(), ":");
+    strIpPort.RefMid(trailer_pos > 0 ? trailer_pos + 1 : 1).sscanfInt(&Port);
+    return Bind6(Port, BindIp.const_ptr(), strIpPort.LastChar() == 'r');
 }
 #endif //#ifdef TOOLSLIB_USE_IPV6
 //---------------------------------------------------------------------------
-int CMaaIOCPTcpSocket::Bind(CMaaString strIpPort, bool bReuse)
+int CMaaIOCPTcpSocket::Bind(const CMaaString& strIpPort, bool bReuse)
 {
     _IP BindIp = 0;
     int Port = 0;
-    int trailer_pos = CMaaIpToLongEx(strIpPort, &BindIp, ":");
-
-    strIpPort = strIpPort.RefMid(trailer_pos > 0 ? trailer_pos + 1 : 1);
-    strIpPort.sscanfInt(&Port);
+    const int trailer_pos = CMaaIpToLongEx(strIpPort, &BindIp, ":");
+    strIpPort.RefMid(trailer_pos > 0 ? trailer_pos + 1 : 1).sscanfInt(&Port);
     return Bind(Port, BindIp, strIpPort.LastChar() == 'r');
 }
 //---------------------------------------------------------------------------
@@ -1764,7 +2195,7 @@ _byte* CMaaIOCPSocket::GetLocalHostIp6(_byte * RetIp)
     {
         CMaaString msg;
         msg.Format("gethostbyname(\"%s\")", txt);
-        throw XTOOSockDnsErr(msg, nullptr, "CMaaIOCPSocket::GetLocalHostIp()");
+        throw XTOOIOCPSockDnsErr(msg, nullptr, "CMaaIOCPSocket::GetLocalHostIp()");
         //StaticError("gethostbyname() in CMaaIOCPSocket::GetLocalHostIp()");
         //memset(RetIp, 0, sizeof(RetIp);
         return nullptr;//RetIp; // 1? // !!!!!!!!!2017
@@ -1797,7 +2228,7 @@ _byte* CMaaIOCPSocket::GetLocalHostIp6(_byte * RetIp)
     {
         CMaaString msg;
         msg.Format("gethostbyname(\"%s\")", txt);
-        throw XTOOSockDnsErr(msg, nullptr, "CMaaIOCPSocket::GetLocalHostIp()");
+        throw XTOOIOCPSockDnsErr(msg, nullptr, "CMaaIOCPSocket::GetLocalHostIp()");
         //StaticError("gethostbyname() in CMaaIOCPSocket::GetLocalHostIp ()");
         //memset(RetIp, 0, sizeof(RetIp);
         return nullptr;//RetIp; // 1? // !!!!!!!!!2017
@@ -1839,7 +2270,7 @@ _IP CMaaIOCPSocket::GetLocalHostIp()
     {
         CMaaString msg;
         msg.Format("gethostbyname(\"%s\")", txt);
-        throw XTOOSockDnsErr(msg, nullptr, "CMaaIOCPSocket::GetLocalHostIp()");
+        throw XTOOIOCPSockDnsErr(msg, nullptr, "CMaaIOCPSocket::GetLocalHostIp()");
         //StaticError("gethostbyname () in CMaaIOCPSocket::GetLocalHostIp()" );
         return 1; // 1?
     }
@@ -1902,13 +2333,30 @@ void CMaaIOCPSocket::SetNonBlockingMode()
 #endif
 }
 //---------------------------------------------------------------------------
-int CMaaIOCPTcpSocket::Listen(int QueenDepth)
+int CMaaIOCPTcpSocket::Listen(int PendingAccepts, int QueenDepth)
 {
     if (listen(m_Socket, QueenDepth)) // == SOCKET_ERROR)
     {
         Error("listen ()");
         return 3;
     }
+    CreateIoCompletionPort((HANDLE)m_Socket, gpIOCPSockThread->m_hIOCP, (ULONG_PTR)0, 0);
+    PendingAccepts = PendingAccepts > 0 ? PendingAccepts : 32;
+    m_pAcceptContext = TL_NEW AcceptContext[PendingAccepts];
+    if (!m_pAcceptContext)
+    {
+        Error("new AcceptContext[]");
+    }
+    memset(m_pAcceptContext, 0, PendingAccepts * sizeof(AcceptContext)); // opt
+    for (int i = 0; i < PendingAccepts; i++)
+    {
+        AcceptContext &a = m_pAcceptContext[i];
+        a.opType = OP_ACCEPT;
+        a.listenSock = this; // m_Socket;
+        a.acceptSock = nullptr; // INVALID_SOCKET;
+        PostNewAccept(a);
+    }
+
     return 0;
 }
 //---------------------------------------------------------------------------
