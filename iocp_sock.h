@@ -91,8 +91,8 @@ struct IOContextBase : public IOContextBase0
 {
     DWORD flags;
     WSABUF wsaBuf;
-    CMaaIOCPSocket* pSock;
     CMaaIOCPSession* m_pSession;
+    CMaaIOCPSocket* pSock;
 };
 
 // TCP
@@ -116,7 +116,7 @@ struct IOContextTcp : public IOContextBase
 };
 
 // UDP
-static constexpr int MAX_UDP_BUFFER_SIZE = 65535 - 20 - 8; // = 65507; // Максимальный размер UDP-пакета
+static constexpr int MAX_UDP_BUFFER_SIZE = 65535 - 20 - 8 + 1; // = 65507 + 1; // Максимальный размер UDP-пакета + 1
 struct IOContextUdp : public IOContextBase
 {
     sockaddr_storage remoteAddr;
@@ -125,7 +125,7 @@ struct IOContextUdp : public IOContextBase
 
     IOContextUdp() noexcept
     {
-        memset(this, 0, (char*)data - (char*)this);
+        memset(this, 0, (char*)&remoteAddrLen/*data*/ - (char*)this);
         remoteAddrLen = sizeof(sockaddr_storage);
         wsaBuf.buf = data;
         wsaBuf.len = sizeof(data);
@@ -134,16 +134,14 @@ struct IOContextUdp : public IOContextBase
 
 struct CMaaIOCPSession : public CMaaDLink
 {
-    std::atomic<int> refCount;
-    CMaaAtomicFastMutex2W lock;
-    DWORD m_Time;
+    std::atomic<int> refCount = 0;
+    DWORD m_Time = 0;
     CMaaDList<IOContextBase> m_CtxList;
-    CMaaIOCPSession() noexcept
-    {
-        refCount = 0;
-        m_Time = 0;
-    }
+    CMaaAtomicFastMutex2W lock;
+
+    //CMaaIOCPSession() noexcept {}
     ~CMaaIOCPSession();
+
     // 1 - ok, 0 - err, -1 - the other read is active
     int PostRead(CMaaIOCPTcpSocket* src) noexcept;
     bool Release() noexcept;
@@ -152,24 +150,24 @@ struct CMaaIOCPSession : public CMaaDLink
     {
         return m_Time;
     }
-    int AddCtx(IOContextTcp* ctx, CMaaIOCPSocket* pSock) noexcept
+    void AddCtx(IOContextTcp* ctx, CMaaIOCPSocket* pSock) noexcept
     {
         if (!ctx->Next)
         {
             ctx->pSock = pSock;
             m_CtxList.AddAtBack(ctx);
-            return 0;
+            //return 0;
         }
-        return 1;
+        //return 1;
     }
-    int AddOverCtx(IOContextTcp* ctx, CMaaIOCPSocket* pSock) noexcept
+    void AddOverCtx(IOContextTcp* ctx, CMaaIOCPSocket* pSock) noexcept
     {
         ctx->pSock = pSock;
         if (!ctx->Next)
         {
             m_CtxList.AddAtBack(ctx);
         }
-        return 0;
+        //return 0;
     }
     CMaaIOCPSocket* FindCtxSock(IOContextTcp* ctx) const noexcept
     {
@@ -278,34 +276,30 @@ protected:
     CMaaDList<SCmd> m_List;
     CMaaDList<CMaaIOCPSockThread> m_ChildThreads;
     std::atomic<int> m_Refs;
-    bool m_bExiting;
     CMaaLiteMutex m_Mutex;
     void CleanupOldSessions() noexcept
     {
         m_TimerMutex.lock();
-        while (1)
+        const DWORD t = GetTickCount();
+        CMaaIOCPSession* p;
+        // deleting old sessions after a 2000 ms timeout is needed to complete asynchronous read/write operations by errors.
+        while ((p = m_OldSessions.LookAtFront()) && (_sdword)(t - p->m_Time) > 2000)
         {
-            CMaaIOCPSession* p = m_OldSessions.LookAtFront();
-            if (p && (_sdword)(GetTickCount() - p->m_Time) > 2000)
-            {
-                delete m_OldSessions.GetFromFront();
-                //__utf8_printf("сессия %p окончательно удалена, refs=%d\n", p, (int)CMaaIOCPSession::GetAllocator().GetRef());
-            }
-            else
-            {
-                break;
-            }
+            delete m_OldSessions.GetFromFront();
+            //__utf8_printf("сессия %p окончательно удалена, refs=%d\n", p, (int)CMaaIOCPSession::GetAllocator().GetRef());
         }
         m_TimerMutex.unlock();
     }
 public:
     WSAEVENT m_hWakeup;
-    std::atomic<unsigned char> m_WakeUpFlags;
+    //std::atomic<unsigned char> m_WakeUpFlags;
 public:
+protected:
     CMaaIOCPSockThread* m_pParent;
-
-    int Id;
-    
+    //int Id;
+protected:
+    bool m_bExiting;
+public:
     CMaaIOCPSockThread(CMaaIOCPSockThread* pParent);
     /*virtual*/ ~CMaaIOCPSockThread();
 
@@ -330,16 +324,6 @@ public:
         return m_TimerHeap.Del();
     }
 
-    /*
-    void AddToList(CMaaSocketTimer* p) noexcept
-    {
-        m_Timers.AddAtBack(p);
-    }
-    void ReleaseFromList(CMaaSocketTimer* p) noexcept
-    {
-        m_Timers.Release(p);
-    }
-    */
     void PreTimer() noexcept;
     int GetWaitForTime(int us) noexcept;
 
@@ -363,7 +347,7 @@ public:
 //---------------------------------------------------------------------------
 extern CMaaIOCPSockThread* gpIOCPSockThread;
 //---------------------------------------------------------------------------
-class CMaaIOCPSocketTimer : public CMaaDLink
+class CMaaIOCPSocketTimer //: public CMaaDLink
 {
     _qword m_PeriodUs;
     _qword m_Next = 0;
@@ -376,7 +360,7 @@ public:
     _qword GetNext() const noexcept { return m_Next; }
 
 private:
-    bool m_bActive = false, m_Padding[7];
+    bool m_bActive = false, m_Padding[3];
 public:
 
     CMaaIOCPSocketTimer(int PeriodUs = 0) noexcept;
@@ -474,17 +458,15 @@ public:
 //---------------------------------------------------------------------------
 template<class S> class CMaaIOCPSockTimerT : public CMaaIOCPSocketTimer
 {
-    S* pS;
     int f;
+    S* pS;
 public:
     CMaaIOCPSockTimerT(S* s, int Func = 1) noexcept
     {
-        pS = s;
         f = Func;
+        pS = s;
     }
-    ~CMaaIOCPSockTimerT()
-    {
-    }
+    ~CMaaIOCPSockTimerT() {}
     void OnTimer() override
     {
         pS->OnTimer(f);
@@ -513,10 +495,8 @@ public:
     IOContextTcp* m_rb2 = nullptr, * m_wb2 = nullptr;
     int m_PendingRecv = 0, m_PendingSend = 0;
 
-    //CMaaDLink_pItem<CMaaIOCPSocket> m_ListItem;
     CMaaIOCPSession* m_pSession;
-    int m_bytesTransferred = 0;
-    bool m_bSend = false;
+    int m_bytesTransferred = 0, m_bSend = 0;
 
     CMaaIOCPSocket(CMaaIOCPSession* pSession, int af, int type, int protocol);
     ~CMaaIOCPSocket();
@@ -536,7 +516,7 @@ public:
     virtual int Notify_Accepted6(_byte* Ip6From, _Port Port);
     virtual int Notify_Connected6(_byte* Ip6, _Port Port, const char* DnsName);
     //#endif
-    virtual int Notify_SendComplete(int bytesTransferred) { m_bytesTransferred += bytesTransferred; m_bSend = false; return Notify_Write(); }
+    virtual int Notify_SendComplete(int bytesTransferred) { m_bytesTransferred += bytesTransferred; m_bSend = 0; return Notify_Write(); }
     virtual int Notify_RecvFromComplete(char* data, int len, _IP IpFrom, _Port PortFrom) { return 0; }
     virtual int Notify_RecvFromComplete6(char* data, int len, const _IP6 &IpFrom, _Port PortFrom) { return 0; }
     virtual int Notify_SendToComplete() { return 0; }
@@ -694,7 +674,8 @@ class CMaaIOCPUdpSocket : public CMaaIOCPSocket
 {
 protected:
     sin46 m_s; // m_sin, m_sin6
-    sin46 m_t; // m_tmp, m_tmp6
+    //sin46 m_t; // m_tmp, m_tmp6
+    _dword m_dwPadding;
 public:
     CMaaIOCPUdpSocket(CMaaIOCPSession* pSession, int domain = AF_INET);
     ~CMaaIOCPUdpSocket();
@@ -806,7 +787,7 @@ class CMaaUnivIOCPServer : public CMaaIOCPTcpSocket
     void Accept(CMaaIOCPTcpSocket* x) noexcept override;
 
 protected:
-    _Port m_Port;
+    _Port m_Port, m_wPadding;
 public:
     CMaaUnivIOCPServer(CMaaIOCPSession* pSession, int Port, const char* ServerName = nullptr);
     CMaaUnivIOCPServer(CMaaIOCPSession* pSession, int Port, int domain, const char* ServerName = nullptr);

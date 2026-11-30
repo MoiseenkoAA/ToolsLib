@@ -9397,7 +9397,8 @@ void CMaaSocketTimer::Attach(CMaaFdSockets * pFdSockets) noexcept
     //m_pFdSockets->m_Timers.AddAtBack(this);
     m_pFdSockets->AddToList(this);
 #ifdef __SOCK_NEW_TIMERS
-    if  (m_bActive) // = never: Detach() --> Stop()
+#if 0 // = never: Detach() --> Stop()
+    if  (m_bActive)
     {
         if  (1) // (gpSockStartup)
         {
@@ -9426,6 +9427,7 @@ void CMaaSocketTimer::Attach(CMaaFdSockets * pFdSockets) noexcept
             m_bActive = false;
         }
     }
+#endif
 #endif
 }
 

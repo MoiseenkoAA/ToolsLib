@@ -78,19 +78,13 @@
 #define IOCP_WARN(x) //
 
 //---------------------------------------------------------------------------
-static std::atomic<int> gIOCPTcpSockCount = 0/*, gIOCPSessCount = 0*/, gErr1 = 0, gErr2 = 0;
+static std::atomic<int> gIOCPTcpSockCount = 0, gIOCPUdpSockCount = 0/*, gIOCPSessCount = 0*/, gErr1 = 0, gErr2 = 0; // for debug
 //---------------------------------------------------------------------------
 
-static int DebugLevel = 0;
+//static int DebugLevel = 0;
 
-//#define IfDebug(x) if ( x <= DebugLevel )
-#define IfDebug(x) if ( false )
-
-#define LOG1(x) //m_C == 1 && log1(x)
-#define LOG1_(x) //m_pFdSockets->m_C == 1 && m_pFdSockets->log1(x)
-#define DP(x) //x
-#define DP1(x) x
-#define DP2(x) //x
+////#define IfDebug(x) if ( x <= DebugLevel )
+//#define IfDebug(x) if ( false )
 
 // Глобальные указатели на расширения Winsock (загружаются динамически)
 LPFN_ACCEPTEX gfnAcceptEx = nullptr;
@@ -325,7 +319,7 @@ BOOL CMaaIOCP::PostNewAccept(AcceptContext& a) noexcept
 //---------------------------------------------------------------------------
 CMaaIOCPSockThread::CMaaIOCPSockThread(CMaaIOCPSockThread * pParent)
 :   m_Refs(0),
-    m_WakeUpFlags(0),
+    //m_WakeUpFlags(0),
     m_pParent(pParent),
     m_Time(!gpSockStartup ? GetHRTime(true) : gpSockStartup->m_Time)
 {
@@ -341,11 +335,13 @@ CMaaIOCPSockThread::CMaaIOCPSockThread(CMaaIOCPSockThread * pParent)
     }
 
     CMaaWin32Locker_Locker_gLock;
+    /*
     Locker_Lock;
     gSockThreads++;
     static int _Id = 0;
     Id = ++_Id;
     Locker_UnLock;
+    */
     m_bExiting = false;
     //m_pFdSockets = TL_NEW CMaaFdSockets(this);
     ////m_pFdSockets->SetTimeOut(0, 10 * 1000);
@@ -492,8 +488,8 @@ void CMaaIOCPSockThread::SetExitChildThreads() noexcept
 //}
 void CMaaIOCPSockThread::WakeUp(unsigned char flags) noexcept
 {
-    m_WakeUpFlags |= flags;
-    //SetEvent(m_hWakeup);
+    //m_WakeUpFlags |= flags;
+    ////SetEvent(m_hWakeup);
     WSASetEvent(m_hWakeup);
 }
 
@@ -752,6 +748,7 @@ bool CMaaIOCPSession::Release_PutLocked() noexcept
     return true;
 }
 //---------------------------------------------------------------------------
+static char sIOCP_char_zero = '\0';
 // --- Запуск асинхронного чтения ---
 // 1 - ok, 0 - err, -1 - the other read is active
 int CMaaIOCPSession::PostRead(CMaaIOCPTcpSocket* src) noexcept
@@ -767,10 +764,10 @@ int CMaaIOCPSession::PostRead(CMaaIOCPTcpSocket* src) noexcept
     }
 
     ctx->opType = OP_READ;
-    ctx->m_pSock = src;
     ctx->m_pSession = this;
-    ctx->wsaBuf.buf = (char *)"";
-    ctx->wsaBuf.len = 0;// BUF_SIZE;
+    ctx->m_pSock = src;
+    ctx->wsaBuf.buf = &sIOCP_char_zero;
+    ctx->wsaBuf.len = 0;// no buff to get event, no BUF_SIZE;
     ctx->flags = 0;
 
     ++refCount;
@@ -1916,22 +1913,25 @@ int CMaaIOCPTcpSocket::SendData(const void* Buffer, int Size, IOContextBufferBas
 #endif
 
     m_pSession && ++m_pSession->refCount;
-    m_bSend = true;
+    m_bSend = 1;
 
     IOContextTcp* ctx = m_wb2 ? m_wb2->Reuse() : sIOPoolTcp.GetNE(); // AllocateIOContext();
     if (!ctx)
     {
         CloseByException("buff");
     }
-    ctx->m_pSock = this;
     ctx->m_pSession = m_pSession;
+    ctx->m_pSock = this;
     ctx->m_pBuf = wb;
     ctx->opType = OP_WRITE;
     ctx->wsaBuf.len = (ULONG)Size;
     ctx->wsaBuf.buf = (char *)Buffer;
     ctx->bytesSent = 0;
     ctx->flags = 0;
-    m_pSession && m_pSession->AddOverCtx(ctx, this);
+    if (m_pSession)
+    {
+        m_pSession->AddOverCtx(ctx, this);
+    }
     m_wb2 = ctx;
     if (WSASend(m_Socket, &m_wb2->wsaBuf, 1, &m_wb2->bytesSent, 0, &m_wb2->overlapped, NULL) == SOCKET_ERROR)
     {
@@ -2692,10 +2692,12 @@ CMaaIOCPUdpSocket::CMaaIOCPUdpSocket(CMaaIOCPSession* pSession, int domain)
     DWORD dwBytesReturned = 0;
     WSAIoctl(m_Socket, SIO_UDP_CONNRESET, &bNewBehavior, sizeof(bNewBehavior), nullptr, 0, &dwBytesReturned, nullptr, nullptr);
     pSession && ++pSession->refCount;
+    //++gIOCPUdpSockCount;
 }
 //---------------------------------------------------------------------------
 CMaaIOCPUdpSocket::~CMaaIOCPUdpSocket()
 {
+    //--gIOCPUdpSockCount;
     if (m_Socket != INVALID_SOCKET)
     {
         closesocket(m_Socket); m_Socket = INVALID_SOCKET;
@@ -2934,12 +2936,14 @@ void CMaaIOCPUdpSocket::PostSend(const void* data, int len, _IP Ip, _Port Port)
 #ifdef TOOLSLIB_IO_PROFILE
     ++g_nUdp4SendIO;
 #endif
-    m_s.m_sin.sin_family = AF_INET;
-    m_s.m_sin.sin_port = htons(Port);
-    m_s.m_sin.sin_addr.s_addr = htonl(Ip);
+    sockaddr_in l;
+    memset(&l, 0, sizeof(l));
+    l.sin_family = AF_INET;
+    l.sin_port = htons(Port);
+    l.sin_addr.s_addr = htonl(Ip);
 
     m_pSession->m_CtxList.AddAtBack(ctx);
-    const int res = WSASendTo(m_Socket, &ctx->wsaBuf, 1, nullptr, 0, (struct sockaddr*)&m_s.m_sin, sizeof(m_s.m_sin), &ctx->overlapped, nullptr);
+    const int res = WSASendTo(m_Socket, &ctx->wsaBuf, 1, nullptr, 0, (struct sockaddr*)&l, sizeof(l), &ctx->overlapped, nullptr);
     if (res == SOCKET_ERROR && WSAGetLastError() != WSA_IO_PENDING)
     {
         m_pSession->RemoveWCtx(ctx);
@@ -2969,12 +2973,14 @@ void CMaaIOCPUdpSocket::PostSend6(const void* data, int len, const _IP6 &Ip6, _P
 #ifdef TOOLSLIB_IO_PROFILE
     ++g_nUdp6SendIO;
 #endif
-    m_s.m_sin6.sin6_family = AF_INET6;
-    m_s.m_sin6.sin6_port = htons(Port);
-    memcpy(m_s.m_sin6.sin6_addr.s6_addr, Ip6.const_ptr(), 16);
+    sockaddr_in6 l;
+    memset(&l, 0, sizeof(l));
+    l.sin6_family = AF_INET6;
+    l.sin6_port = htons(Port);
+    memcpy(l.sin6_addr.s6_addr, Ip6.const_ptr(), 16);
 
     m_pSession->m_CtxList.AddAtBack(ctx);
-    const int res = WSASendTo(m_Socket, &ctx->wsaBuf, 1, nullptr, 0, (struct sockaddr*)&m_s.m_sin6, sizeof(m_s.m_sin6), &ctx->overlapped, nullptr);
+    const int res = WSASendTo(m_Socket, &ctx->wsaBuf, 1, nullptr, 0, (struct sockaddr*)&l, sizeof(l), &ctx->overlapped, nullptr);
     if (res == SOCKET_ERROR && WSAGetLastError() != WSA_IO_PENDING)
     {
         m_pSession->RemoveWCtx(ctx);
@@ -3648,10 +3654,9 @@ void CMaaIOCPSocketTimer::Stop() noexcept
 void CMaaIOCPSocketTimer::Attach(/*CMaaFdSockets* pFdSockets*/) noexcept
 {
     Detach();
-    //m_pFdSockets = gpIOCPSockThread;
-    //gpIOCPSockThread->AddToList(this);
 
-    if (m_bActive) // = never: Detach() --> Stop()
+#if 0 // = never: Detach() --> Stop()
+    if (m_bActive)
     {
         if (1) // (gpSockStartup)
         {
@@ -3680,25 +3685,18 @@ void CMaaIOCPSocketTimer::Attach(/*CMaaFdSockets* pFdSockets*/) noexcept
             m_bActive = false;
         }
     }
+#endif
 }
 
 void CMaaIOCPSocketTimer::Detach() noexcept
 {
-    //if (m_pFdSockets)
+    gpIOCPSockThread->m_TimerMutex.LockM();
+    if (m_Handle)
     {
-        //gpIOCPSockThread->ReleaseFromList(this);
-
-        //if (m_pFdSockets)
-        {
-            gpIOCPSockThread->m_TimerMutex.LockM();
-            if (m_Handle)
-            {
-                gpIOCPSockThread->HeapDel(m_Handle);  m_Handle = nullptr;
-            }
-            gpIOCPSockThread->m_TimerMutex.UnLockM();
-        }
-        //m_pFdSockets = nullptr;
+        gpIOCPSockThread->HeapDel(m_Handle);  m_Handle = nullptr;
     }
+    gpIOCPSockThread->m_TimerMutex.UnLockM();
+
     Stop();
 }
 
@@ -3977,7 +3975,7 @@ class CMaaIOCPTcpSocket2 : public CMaaIOCPTcpSocket
 {
 protected:
     IOContextTcpBuffer* m_rb = nullptr, * m_wb = nullptr;
-    int m_WLen = 0;
+    int m_WLen = 0, m_iPadding;
 public:
     CMaaIOCPSockTimerT<CMaaIOCPTcpSocket2> m_Timer0, m_Timer1, m_Timer2, m_Timer3/*1 sec speed timer*/;
 protected:
@@ -4486,7 +4484,7 @@ m_pOtherSide
         while (!b)
         {
             b = thr0.Wait(1000);
-            __utf8_printf("SockCount-64/T=%d/%d, sess.R/T=%d/%d, e=%d/%d, ioTcp.R/T=%d/%d, t.R/T=%d/%d, u.R/T=%d/%d\n",
+            __utf8_printf("SockCount-64/T=%d/%d, sess.R/T=%d/%d, e=%d/%d, ioTcp.R/T=%d/%d, t.R/T=%d/%d, u+.R/T=%d/%d\n",
                 (int)gIOCPTcpSockCount - 64, (int)CMaaIOCPTcpSocket2::GetAllocator().GetTotalCount(),
                 (int)CMaaIOCPSession::GetAllocator().GetRef(), (int)CMaaIOCPSession::GetAllocator().GetTotalCount(),
                 (int)gErr1, (int)gErr2,
