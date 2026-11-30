@@ -2170,6 +2170,38 @@ public:
         return *((*this)[K]);
     }
     // Removes element.
+    // Returns Data of removed item.
+    Data Remove_(const Key& K, const Data& DefaultValue) noexcept(noexcept(K == K) && noexcept(Data(DefaultValue)))
+    {
+        if (!(m_Flags & eNothingMask))
+        {
+            Record** Prev = m_Hash + HashFunction___(K) % m_HashSize;
+            // searching for Key
+            for (Record* This = *Prev; This; This = This->pNext)
+            {
+                if (This->K == K)
+                {
+#ifdef TOOLSLIB_FAST_IT_REMOVE
+                    MoveIterators(This, Prev);
+#else
+                    MoveIterators(This);
+#endif
+                    Data D(This->D);
+                    *Prev = This->pNext;
+                    m_ItemsCount--;
+                    Delete(This);
+
+#ifdef TOOLSLIB_AUTO_SQUEEZE_HASH_TABLE
+                    Squeeze();
+#endif
+                    return D;
+                }
+                Prev = &This->pNext;
+            }
+        }
+        return DefaultValue; // Key was not found
+    }
+    // Removes element.
     // Returns 0 if ok.
     // it is sutable to add param void * Data ( witch is nullptr by default ) where to rerurn deleted context of Data
     int Remove(const Key &K, Data * D /*= nullptr*/) 

@@ -3050,6 +3050,17 @@ template<class T> void CMaaMakeAddFreeList(T* m, size_t N, T*& l)  noexcept
 void g_AllocatorCheckPtr_Get(void* ptr);
 void g_AllocatorCheckPtr_Set(void* ptr);
 #endif
+
+#ifdef _MaaRF_INTERNAL_BUILD
+static inline constexpr size_t TL_Align16 = sizeof(void*) >= 16 ? sizeof(void*) : 16;
+#else
+#if defined(_WIN32) && !defined(_WIN64)
+static inline constexpr size_t TL_Align16 = alignof(std::max_align_t) >= sizeof(void*) && alignof(std::max_align_t) >= 8 ? alignof(std::max_align_t) : sizeof(void*) >= 8 ? sizeof(void*) : 8;
+#else
+static inline constexpr size_t TL_Align16 = alignof(std::max_align_t) >= sizeof(void*) && alignof(std::max_align_t) >= 16 ? alignof(std::max_align_t) : sizeof(void*) >= 16 ? sizeof(void*) : 16;
+#endif
+#endif
+
 inline constexpr int ln2____(size_t x, int i = 0) { return x < (((size_t)1) << (i + 1)) ? i : ln2____(x, i + 1); }
 template<class T, int AllocatorType = 1
 #ifndef TOOLSLIB_SINGLE_THREAD
@@ -3072,11 +3083,11 @@ template<class T, int AllocatorType = 1
 
     static constexpr size_t ItemSize() noexcept
     {
-        constexpr size_t s7 = sizeof(void*) - 1;
+        constexpr size_t s15 = TL_Align16 - 1; // s7
 #ifdef __ALLOCATOR_RESERVE_PTR
-        return ((sizeof(T) + sizeof(void*)) + s7) & ~s7;
+        return ((sizeof(T) + TL_Align16) + s15) & ~s15;
 #else
-        return sizeof(T) > sizeof(void*) ? (sizeof(T) + s7) & ~s7 : sizeof(void*);
+        return ((sizeof(T) > sizeof(void*) ? sizeof(T) : sizeof(void*)) + s15) & ~s15;
 #endif
     }
     static constexpr int MaxIndex = sizeof(size_t) * 8 - 1 - ln2____(ItemSize());
@@ -3299,10 +3310,10 @@ public:
             destr2();
         }
 #ifdef __ALLOCATOR_RESERVE_PTR
-        if  (p)
+        if (p)
         {
-            memset(p, __ALLOCATOR_FILL_ALLOC_CHAR, sizeof(void *) + sizeof(T));
-            p = (T *)(sizeof(void *) + (char *)p);
+            memset(p, __ALLOCATOR_FILL_ALLOC_CHAR, TL_Align16 + sizeof(T));
+            p = (T*)(TL_Align16 + (char*)p);
         }
 #else
 #ifdef __ALLOCATOR_FILL
@@ -3335,8 +3346,8 @@ public:
 #ifdef __ALLOCATOR_RESERVE_PTR
         if (p)
         {
-            memset(p, __ALLOCATOR_FILL_ALLOC_CHAR, sizeof(void*) + sizeof(T));
-            p = (T*)(sizeof(void*) + (char*)p);
+            memset(p, __ALLOCATOR_FILL_ALLOC_CHAR, TL_Align16 + sizeof(T));
+            p = (T*)(TL_Align16 + (char*)p);
         }
 #else
 #ifdef __ALLOCATOR_FILL
@@ -3356,8 +3367,8 @@ public:
             g_AllocatorCheckPtr_Get(ptr);
 #endif
 #ifdef __ALLOCATOR_RESERVE_PTR
-            ptr = (T *)((char *)ptr - sizeof(void *));
-            memset(ptr, __ALLOCATOR_FILL_FREE_CHAR, sizeof(T) + sizeof(void *));
+            ptr = (T*)((char*)ptr - TL_Align16);
+            memset(ptr, __ALLOCATOR_FILL_FREE_CHAR, sizeof(T) + TL_Align16);
 #else
 #ifdef __ALLOCATOR_FILL
             memset(ptr, __ALLOCATOR_FILL_FREE_CHAR, sizeof(T));
@@ -3381,8 +3392,8 @@ public:
             g_AllocatorCheckPtr_Get(ptr);
 #endif
 #ifdef __ALLOCATOR_RESERVE_PTR
-            ptr = (T*)((char*)ptr - sizeof(void*));
-            memset(ptr, __ALLOCATOR_FILL_FREE_CHAR, sizeof(T) + sizeof(void*));
+            ptr = (T*)((char*)ptr - TL_Align16);
+            memset(ptr, __ALLOCATOR_FILL_FREE_CHAR, sizeof(T) + TL_Align16);
 #else
 #ifdef __ALLOCATOR_FILL
             memset(ptr, __ALLOCATOR_FILL_FREE_CHAR, sizeof(T));
@@ -3504,6 +3515,17 @@ public:
         {
             Delete2(ptr);
         }
+    }
+    size_t GetRef() noexcept
+    {
+        //#ifndef TOOLSLIB_SINGLE_THREAD
+        Locker lk;
+        //#endif
+        return m_Ref;
+    }
+    size_t GetRefUl() noexcept
+    {
+        return m_Ref;
     }
     size_t AddRef() noexcept
     {

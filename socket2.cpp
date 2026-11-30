@@ -1867,14 +1867,9 @@ int CMaaSocket::CloseByException(const char* msg)
 //---------------------------------------------------------------------------
 int CMaaSocket::ResetByException(const char* msg)
 {
-    Notify_PreClosingByException(msg);
+    msg && msg[0] && Notify_PreClosingByException(msg);
     throw XTOOSockErr(msg, this, GetConnectionName());
     return eDisableAll;
-}
-//---------------------------------------------------------------------------
-int CMaaSocket::Notify_PreDeletingByException(bool /*bGraceful*/)
-{
-    return 0;
 }
 //---------------------------------------------------------------------------
 void CMaaSocket::AddFdSocket()
@@ -2306,6 +2301,9 @@ void CMaaTcpSocket::InitCounters(bool bConnected)
 }
 //---------------------------------------------------------------------------
 void CMaaTcpSocket::Timer1sSpeed()
+#ifndef TOOLSLIB_USE_CMaaTcpSocket_ConnectionInTimeCharacteristics
+    noexcept
+#endif
 {
     m_SendSpeed = m_BytesSend != (_qword)0 ? (int)(m_BytesSend - m_BytesSend0) : m_SendSpeed;
     m_BytesSend0 = m_BytesSend;
@@ -9597,7 +9595,10 @@ void CMaaSocketTimer::PreTimer(_qword t)
             }
             else
             {
-                m_pFdSockets->HeapDel(m_Handle);  m_Handle = nullptr;
+                if (m_Handle)
+                {
+                    m_pFdSockets->HeapDel(m_Handle);  m_Handle = nullptr;
+                }
                 m_bActive = false;
             }
             //gpSockStartup->m_TimerMutex.UnLockM();
@@ -12812,6 +12813,9 @@ DEF_ALLOCATOR_CMaaUnivHash(SOCKET, CMaaSocket*)
 #else
 DEF_ALLOCATOR_CMaaUnivHash(int, CMaaSocket*)
 #endif
+//DEF_ALLOCATOR_(CMaaSockTimerT<CMaaTcpProxy>)
+//DEF_ALLOCATOR_(CMaaSockTimerT<CMaaTcpStdoutConnection>)
+//DEF_ALLOCATOR(CMaaTcpSocket::CCloseTimer)
 #endif
 
 #if 0

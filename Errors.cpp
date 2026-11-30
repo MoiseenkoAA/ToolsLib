@@ -1158,15 +1158,9 @@ XTOOSockErrImp::XTOOSockErrImp(const char* Msg, CMaaSocket* pSock, const char* p
 
     if (pSock)
     {
-        try
-        {
 #ifndef TOOLSLIB_SINGLE_THREAD
-            pSock->Notify_PreDeletingByException(Err == 0 && _IsDnsError == 0);
+        pSock->Notify_PreDeletingByException(Err == 0 && _IsDnsError == 0);
 #endif
-        }
-        catch (...)
-        {
-        }
     }
 }
 //------------------------------------------------------------------------------
@@ -1247,15 +1241,9 @@ XTOOIOCPSockErrImp::XTOOIOCPSockErrImp(const char* Msg, CMaaIOCPSocket* pSock, c
 
     if (pSock)
     {
-        try
-        {
 #ifndef TOOLSLIB_SINGLE_THREAD
-            pSock->Notify_PreDeletingByException(Err == 0 && _IsDnsError == 0);
+        pSock->Notify_PreDeletingByException(Err == 0 && _IsDnsError == 0);
 #endif
-        }
-        catch (...)
-        {
-        }
     }
 }
 //------------------------------------------------------------------------------

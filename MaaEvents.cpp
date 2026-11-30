@@ -256,6 +256,7 @@ CMaaWaitSk * gpMaaWaitSk = nullptr;
 
 DEF_ALLOCATOR(CMaaEvent2)
 DEF_UL_ALLOCATOR(CMaaEventsTask)
+//DEF_ALLOCATOR_(CMaaSockTimerT<CMaaWaitSk>)
 
 //----------------------------------------------------------------------------
 CMaaEvent2::CMaaEvent2(bool bManualReset, bool bInitialState)

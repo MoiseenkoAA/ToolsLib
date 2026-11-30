@@ -419,6 +419,9 @@ public:
     ~CMaaWaitSk0();
     void OnTimer(int f);
 };
+//DEF_ALLOCATOR_(CMaaSockTimerT<CMaaWaitSk0>)
+//DEF_ALLOCATOR_(CMaaSockTimerT<CMaaTcpFileServer>)
+//DEF_ALLOCATOR_(CMaaSockTimerT<CMaaTcpFileConnection>)
 //---------------------------------------------------------------------------
 CMaaWaitSk0 * gpMaaWaitSk0 = nullptr;
 //----------------------------------------------------------------------------
@@ -994,11 +997,6 @@ int CMaaTcpFileConnection::Notify_Write()
     int Ret = m_wlen > m_wpos ? eWrite : eDisableWrite;
     Locker_UnLock;
     return Ret;
-}
-
-int CMaaTcpFileConnection::Notify_PreDeletingByException(bool /*bGraceful*/)
-{
-    return 0;
 }
 
 bool CMaaTcpFileConnection::AddSendData(CMaaString Data, _dword TimeOutMs, _dword AdoptiveTimeOutMs)

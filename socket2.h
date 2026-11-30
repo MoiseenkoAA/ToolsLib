@@ -1005,6 +1005,7 @@ public:
     {
         return f;
     }
+    //ADD_ALLOCATOR(CMaaSockTimerT<S>)
 };
 //---------------------------------------------------------------------------
 class ToolsExport CMaaSocket : public CMaaFdSocket
@@ -1060,8 +1061,8 @@ public:
     virtual int Notify_Accepted6 ( _byte * Ip6From, _Port Port );
     virtual int Notify_Connected6 ( _byte * Ip6, _Port Port, const char * DnsName );
     //#endif
-    virtual int Notify_PreDeletingByException(bool bGraceful);
-    virtual int Notify_PreClosingByException(const char * /*msg*/) {return 0;}
+    virtual int Notify_PreDeletingByException(bool /*bGraceful*/) noexcept { return 0; }
+    virtual int Notify_PreClosingByException(const char* /*msg*/) noexcept { return 0; }
     virtual CMaaString GetConnectionName() noexcept;
 
     void Error(const char * msg);
@@ -1111,6 +1112,7 @@ class ToolsExport CMaaTcpSocket : public CMaaSocket
         ~CCloseTimer();
         void OnTimer() override;
         void OnClose(CMaaTcpSocket * pSocket, bool bShortPeriod);
+        //ADD_ALLOCATOR(CMaaTcpSocket::CCloseTimer)
     };
     _qword m_BytesSend, m_BytesRecv;
     _qword m_BytesSend0, m_BytesRecv0;
@@ -1188,7 +1190,11 @@ public:
         return LastReceivedLen >= 0 ? LastReceivedLen : -1 - LastReceivedLen;
     }
     virtual void InitCounters(bool bConnected = true);
-    virtual void Timer1sSpeed();
+    virtual void Timer1sSpeed()
+#ifndef TOOLSLIB_USE_CMaaTcpSocket_ConnectionInTimeCharacteristics
+        noexcept
+#endif
+        ;
 #ifdef TOOLSLIB_USE_CMaaTcpSocket_ConnectionInTimeCharacteristics
     virtual void CreateConnectionInTimeCharacteristics(int s = 120, int m = 120, int h = 120, int d = 183);
     virtual void DeleteConnectionInTimeCharacteristics() noexcept;

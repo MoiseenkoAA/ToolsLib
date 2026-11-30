@@ -180,7 +180,7 @@ public:
     int Notify_Read() override;
     int Notify_Write() override;
     int Notify_Error() override;
-    int Notify_PreDeletingByException(bool bGraceful) override;
+    //int Notify_PreDeletingByException(bool bGraceful) noexcept override { return 0; }
     int Notify_Connected(_IP Ip, _Port Port, const char * DnsName) override;
     int Notify_Accepted(_IP IpFrom, _Port Port) override;
     int Notify_Connected6(_byte * Ip6, _Port Port, const char * DnsName) override;
