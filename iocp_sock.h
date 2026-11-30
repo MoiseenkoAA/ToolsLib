@@ -59,7 +59,7 @@
  * [including the GNU Public Licence.]
  */
 
-struct IOContext;
+struct IOContextTcp;
 class CMaaIOCPTcpSocket;
 class CMaaIOCPUdpSocket;
 class CMaaIOCPSocketTimer;
@@ -71,8 +71,8 @@ enum OpType
     OP_CONNECT,
     OP_READ,
     OP_WRITE,
-    OP_RECVFROM,
-    OP_SENDTO
+    OP_RECVFROM, // udp
+    OP_SENDTO    // udp
 };
 // Динамический контекст операции
 static inline constexpr int BUF_SIZE = 128 * 1024;// 4096;
@@ -96,20 +96,19 @@ struct IOContextBase : public IOContextBase0
 };
 
 // TCP
-struct IOContext : public IOContextBase
+struct IOContextTcp : public IOContextBase
 {
     CMaaIOCPTcpSocket* m_pSock;
     IOContextBufferBase* m_pBuf;
-    //WSABUF wsaBuf;
-    //DWORD flags;
     DWORD bytesSent;
-    //char data[BUF_SIZE];
-    IOContext() noexcept
+
+    IOContextTcp() noexcept
     {
         //memset(this, 0, (char*)data - (char*)this);
-        memset(this, 0, sizeof(IOContext));
+        memset(this, 0, sizeof(IOContextTcp));
     }
-    IOContext* Reuse() noexcept
+
+    IOContextTcp* Reuse() noexcept
     {
         memset(&overlapped, 0, sizeof(WSAOVERLAPPED));
         return this;
@@ -120,32 +119,17 @@ struct IOContext : public IOContextBase
 static constexpr int MAX_UDP_BUFFER_SIZE = 65535 - 20 - 8; // = 65507; // Максимальный размер UDP-пакета
 struct IOContextUdp : public IOContextBase
 {
-    //CMaaIOCPUdpSocket* m_pSock;
-
     sockaddr_storage remoteAddr;
-    int remoteAddrLen;// = sizeof(sockaddr_storage);
-    sockaddr_storage forwardAddr;       // Адрес назначения для пересылки
-    int forwardAddrLen;
-    SOCKET sourceSocket;// = INVALID_SOCKET; // Сокет, на котором произошла операция
-    SOCKET targetSocket;// = INVALID_SOCKET; // Сокет, куда нужно переслать данные
-
+    int remoteAddrLen; // = sizeof(sockaddr_storage);
     char data[MAX_UDP_BUFFER_SIZE];
 
     IOContextUdp() noexcept
     {
         memset(this, 0, (char*)data - (char*)this);
         remoteAddrLen = sizeof(sockaddr_storage);
-        targetSocket = sourceSocket = INVALID_SOCKET;
         wsaBuf.buf = data;
         wsaBuf.len = sizeof(data);
     }
-    /*
-    IOContextUdp* Reuse() noexcept
-    {
-        memset(&overlapped, 0, sizeof(WSAOVERLAPPED));
-        return this;
-    }
-    */
 };
 
 struct CMaaIOCPSession : public CMaaDLink
@@ -153,15 +137,12 @@ struct CMaaIOCPSession : public CMaaDLink
     std::atomic<int> refCount;
     CMaaAtomicFastMutex2W lock;
     DWORD m_Time;
-    //CMaaUnivHash<IOContext*, CMaaIOCPSocket*> m_hCtx;
     CMaaDList<IOContextBase> m_CtxList;
     CMaaIOCPSession() noexcept
     {
         refCount = 0;
         m_Time = 0;
-        //++gIOCPSessCount;
     }
-    //virtual bool OnDeleteSocket(CMaaIOCPTcpSocket* x) noexcept { return false; }
     ~CMaaIOCPSession();
     // 1 - ok, 0 - err, -1 - the other read is active
     int PostRead(CMaaIOCPTcpSocket* src) noexcept;
@@ -171,9 +152,8 @@ struct CMaaIOCPSession : public CMaaDLink
     {
         return m_Time;
     }
-    int AddCtx(IOContext* ctx, CMaaIOCPSocket* pSock) noexcept
+    int AddCtx(IOContextTcp* ctx, CMaaIOCPSocket* pSock) noexcept
     {
-        //return m_hCtx.Add(ctx, pSock);
         if (!ctx->Next)
         {
             ctx->pSock = pSock;
@@ -182,9 +162,8 @@ struct CMaaIOCPSession : public CMaaDLink
         }
         return 1;
     }
-    int AddOverCtx(IOContext* ctx, CMaaIOCPSocket* pSock) noexcept
+    int AddOverCtx(IOContextTcp* ctx, CMaaIOCPSocket* pSock) noexcept
     {
-        //return m_hCtx.AddOver(ctx, pSock);
         ctx->pSock = pSock;
         if (!ctx->Next)
         {
@@ -192,62 +171,48 @@ struct CMaaIOCPSession : public CMaaDLink
         }
         return 0;
     }
-    /*int FindCtx(IOContext* ctx, CMaaIOCPSocket* pSock) const noexcept
-    {
-        CMaaIOCPSocket* p = nullptr;
-        return !m_hCtx.Find(ctx, &p) && p == ctx->m_pSock ? 0 : 1;
-    }*/
-    CMaaIOCPSocket* FindCtxSock(IOContext* ctx) const noexcept
+    CMaaIOCPSocket* FindCtxSock(IOContextTcp* ctx) const noexcept
     {
         //return m_hCtx[ctx, nullptr];
         return ctx && ctx->Next ? ctx->pSock : nullptr;
     }
-    /*
-    int FindCtx(IOContext* ctx) const noexcept
-    {
-        return m_hCtx.Find(ctx);
-    }
-    */
     void RemoveRCtx(IOContextBase* ctx) noexcept;
     void RemoveWCtx(IOContextBase* ctx) noexcept;
-    //int RemoveCtx(IOContext* ctx) noexcept;
-    
-    //int RemoveCtxBySock(CMaaIOCPSocket* pSock) noexcept;
-    void NullCtxBySock(CMaaIOCPSocket* pSock) noexcept;
+    void NullCtxBySock(const CMaaIOCPSocket* pSock) noexcept;
 
     ADD_ALLOCATOR(CMaaIOCPSession)
 };
 
-struct IOContextBuffer : public IOContextBufferBase
+struct IOContextTcpBuffer : public IOContextBufferBase
 {
     int m_RLen;
     char data[BUF_SIZE];
-    IOContextBuffer() noexcept
+
+    IOContextTcpBuffer() noexcept
     {
         m_RLen = 0;
     }
     void ReturnToPool() noexcept override;
 };
-extern CMaaNetBuffer<IOContextBuffer> gIOBufferPool;
+//extern CMaaNetBuffer<IOContextTcpBuffer> gIOBufferPool;
+//extern CMaaNetBuffer<IOContextUdp> sIOPoolUdp;
 
 class CMaaIOCP : public CMaaEnum
 {
 public:
+    CMaaIOCP() noexcept;
+
     // Контекст для пула асинхронных AcceptEx
     static inline constexpr int ACCEPT_BUF_SIZE = ((sizeof(SOCKADDR_IN6) + 16) * 2);
     struct AcceptContext : public IOContextBase0
     {
-        //WSAOVERLAPPED overlapped;
-        //OpType opType;
         CMaaIOCPTcpSocket* listenSock;
         CMaaIOCPTcpSocket* acceptSock;
-        //SOCKET listenSock;
-        //SOCKET acceptSock;
         char buffer[ACCEPT_BUF_SIZE];
     };
     static BOOL PostNewAccept(AcceptContext& a) noexcept;
-    static IOContext* AllocateIOContext() noexcept;
-    static void FreeIOContext(IOContext* ctx) noexcept;
+    //static IOContextTcp* AllocateIOContext() noexcept;
+    //static void FreeIOContext(IOContextTcp* ctx) noexcept;
 
     enum
     {
@@ -338,13 +303,9 @@ public:
     std::atomic<unsigned char> m_WakeUpFlags;
 public:
     CMaaIOCPSockThread* m_pParent;
-    //CMaaFdSockets* m_pFdSockets;
-    //void RemoveWakeUpPair() noexcept;
 
     int Id;
     
-    //bool m_b_exit_flg = true; // main thr pre-exit flag
-
     CMaaIOCPSockThread(CMaaIOCPSockThread* pParent);
     /*virtual*/ ~CMaaIOCPSockThread();
 
@@ -405,7 +366,6 @@ extern CMaaIOCPSockThread* gpIOCPSockThread;
 class CMaaIOCPSocketTimer : public CMaaDLink
 {
     _qword m_PeriodUs;
-    //CMaaFdSockets* m_pFdSockets = nullptr;
     _qword m_Next = 0;
     CMaaHeap<_qword, CMaaIOCPSocketTimer*>::Handle m_Handle = nullptr;
 public:
@@ -548,16 +508,10 @@ public:
     };
     SOCKET m_Socket;// = INVALID_SOCKET;
     int m_domain;// = -1; // AF_INET / AF_INET6
-    //bool      m_bIsClosing;
     DWORD m_dwCloseError = (DWORD)-1;
 
-    IOContext* m_rb2 = nullptr, * m_wb2 = nullptr;
+    IOContextTcp* m_rb2 = nullptr, * m_wb2 = nullptr;
     int m_PendingRecv = 0, m_PendingSend = 0;
-
-#ifdef _WIN32
-    //int m_Err = 0;
-    //long m_wsa_ev = 0;
-#endif
 
     //CMaaDLink_pItem<CMaaIOCPSocket> m_ListItem;
     CMaaIOCPSession* m_pSession;
@@ -645,8 +599,6 @@ public:
     //CCloseTimer m_CloseTimer;
     sin46 m_s; // m_sin, m_sin6
     IOContextBase0 m_io_connect;
-    //WSAOVERLAPPED m_connectOverlapped;
-    //OpType m_Connect_opType;
     AcceptContext* m_pAcceptContext = nullptr;
     std::atomic<int> m_AcceptingCount = 0;
 

@@ -96,10 +96,13 @@ static int DebugLevel = 0;
 LPFN_ACCEPTEX gfnAcceptEx = nullptr;
 LPFN_CONNECTEX gfnConnectEx = nullptr;
 
-//DEF_ALLOCATOR(CMaaIOCP::CMaaIOCPSession)
 DEF_ALLOCATOR(CMaaIOCPSession)
-//DEF_ALLOCATOR(CMaaIOCPTcpSocket)
 DEF_ALLOCATOR_CMaaHeap(_qword, CMaaIOCPSocketTimer*)
+
+//---------------------------------------------------------------------------
+CMaaNetBuffer<IOContextTcp> sIOPoolTcp;
+CMaaNetBuffer<IOContextUdp> sIOPoolUdp; // +Buffer
+//---------------------------------------------------------------------------
 
 // Вспомогательная функция для загрузки расширений API
 bool LoadWinsockExtensions()//SOCKET sock)
@@ -127,71 +130,39 @@ DEF_ALLOCATOR(CMaaIOCPSockThread)
 //---------------------------------------------------------------------------
 CMaaIOCPSockThread* gpIOCPSockThread = nullptr;
 //---------------------------------------------------------------------------
-typedef IOContext* pIOContext;
-typedef CMaaIOCPSocket* pCMaaIOCPSocket;
-//static bool DelCtxBySockEnumerateProc(const pIOContext& K, pCMaaIOCPSocket& D, void* Param) noexcept
-//{
-//    return Param == D;
-//}
-void IOContextBuffer::ReturnToPool() noexcept
+CMaaIOCP::CMaaIOCP() noexcept
 {
-    gIOBufferPool.Put(this);
-}
-/*
-static void EnumCtxBySockEnumerateProc(const pIOContext& K, pCMaaIOCPSocket& D, void* Param) noexcept
-{
-    if (K->m_pBuf)
+    for (int i = 0; i < e_fds_max_time; i++)
     {
-        K->m_pBuf->ReturnToPool();
+        m_hrTime[i] = -1;
     }
-    CMaaIOCP::FreeIOContext(K);
+    m_AbsTimeCreated = GetCurrentTime_us();
+    UpdateHrTime(e_fds_created_time);
 }
-static void EnumNullCtxBySockEnumerateProc(const pIOContext& K, pCMaaIOCPSocket& D, void* Param) noexcept
-{
-    if (Param == D)
-    {
-        D = nullptr;
-    }
-}
-*/
-//int CMaaIOCPSession::RemoveCtxBySock(CMaaIOCPSocket* pSock) noexcept
-//{
-//    return m_hCtx.DelByEnumerateByProc(DelCtxBySockEnumerateProc, pSock);
-//}
-/*
-CMaaIOCPSession::CMaaIOCPSession() noexcept
-{
-    refCount = 0;
-    m_Time = 0;
-    ++gIOCPSessCount;
-}
-*/
+//---------------------------------------------------------------------------
 CMaaIOCPSession::~CMaaIOCPSession()
 {
-    //m_hCtx.EnumerateByProc(EnumCtxBySockEnumerateProc, nullptr);
-    ////--gIOCPSessCount;
     IOContextBase* p;
     while ((p = m_CtxList.GetFromFront()))
     {
         if (p->opType == OP_RECVFROM || p->opType == OP_SENDTO)
         {
-            IOContextUdp* u = (IOContextUdp*)p;
-            delete u;
+            sIOPoolUdp.Put((IOContextUdp*)p);
         }
         else
         {
-            IOContext* t = (IOContext*)p;
+            IOContextTcp* t = (IOContextTcp*)p;
             if (t->m_pBuf)
             {
                 t->m_pBuf->ReturnToPool();
             }
-            CMaaIOCP::FreeIOContext(t);
+            sIOPoolTcp.Put(t); //CMaaIOCP::FreeIOContext(t);
         }
     }
 }
-void CMaaIOCPSession::NullCtxBySock(CMaaIOCPSocket* pSock) noexcept
+//---------------------------------------------------------------------------
+void CMaaIOCPSession::NullCtxBySock(const CMaaIOCPSocket* pSock) noexcept
 {
-    //m_hCtx.EnumerateByProc(EnumNullCtxBySockEnumerateProc, pSock);
     for (IOContextBase* p = m_CtxList.LookAtFront(); p; p = m_CtxList.Next(p))
     {
         if (p->pSock == pSock)
@@ -200,6 +171,7 @@ void CMaaIOCPSession::NullCtxBySock(CMaaIOCPSocket* pSock) noexcept
         }
     }
 }
+//---------------------------------------------------------------------------
 void CMaaIOCPSession::RemoveRCtx(IOContextBase* ctx) noexcept
 {
     if (ctx && ctx->Next)
@@ -212,22 +184,22 @@ void CMaaIOCPSession::RemoveRCtx(IOContextBase* ctx) noexcept
         }
         if (ctx->opType == OP_RECVFROM)
         {
-            IOContextUdp* u = (IOContextUdp*)ctx;
-            delete u;
+            sIOPoolUdp.Put((IOContextUdp*)ctx);
         }
         else
         {
-            IOContext* t = (IOContext*)ctx;
+            IOContextTcp* t = (IOContextTcp*)ctx;
             /*
             if (t->m_pBuf)
             {
                 t->m_pBuf->ReturnToPool();
             }
             */
-            CMaaIOCP::FreeIOContext(t);
+            sIOPoolTcp.Put(t); //CMaaIOCP::FreeIOContext(t);
         }
     }
 }
+//---------------------------------------------------------------------------
 void CMaaIOCPSession::RemoveWCtx(IOContextBase* ctx) noexcept
 {
     if (ctx && ctx->Next)
@@ -240,17 +212,16 @@ void CMaaIOCPSession::RemoveWCtx(IOContextBase* ctx) noexcept
         }
         if (ctx->opType == OP_SENDTO)
         {
-            IOContextUdp* u = (IOContextUdp*)ctx;
-            delete u;
+            sIOPoolUdp.Put((IOContextUdp*)ctx);
         }
         else
         {
-            IOContext* t = (IOContext*)ctx;
+            IOContextTcp* t = (IOContextTcp*)ctx;
             if (t->m_pBuf)
             {
                 t->m_pBuf->ReturnToPool();
             }
-            CMaaIOCP::FreeIOContext(t);
+            sIOPoolTcp.Put(t); //CMaaIOCP::FreeIOContext(t);
         }
     }
 }
@@ -291,7 +262,7 @@ _qword CMaaIOCP::GetHrTime_(int index) noexcept
     }
     //if (index == e_fds_current_time)
     //{
-    return UpdateHrTime(e_fds_current_time);
+        return UpdateHrTime(e_fds_current_time);
     //}
     //return -1;
 }
@@ -745,18 +716,17 @@ bool CMaaIOCPSockThread::Process1()
     return false;
 }
 //---------------------------------------------------------------------------
-CMaaNetBuffer<IOContext> sIOPool;
-CMaaNetBuffer<IOContextBuffer> gIOBufferPool;
-//---------------------------------------------------------------------------
-IOContext* CMaaIOCP::AllocateIOContext() noexcept
+#if 0
+IOContextTcp* CMaaIOCP::AllocateIOContext() noexcept
 {
-    return sIOPool.GetNE();
+    return sIOPoolTcp.GetNE();
 }
 //---------------------------------------------------------------------------
-void CMaaIOCP::FreeIOContext(IOContext* ctx) noexcept
+void CMaaIOCP::FreeIOContext(IOContextTcp* ctx) noexcept
 {
-    sIOPool.Put(ctx);
+    sIOPoolTcp.Put(ctx);
 }
+#endif
 //---------------------------------------------------------------------------
 bool CMaaIOCPSession::Release() noexcept
 {
@@ -790,7 +760,7 @@ int CMaaIOCPSession::PostRead(CMaaIOCPTcpSocket* src) noexcept
     {
         return -1;
     }
-    IOContext* ctx = CMaaIOCP::AllocateIOContext(); // BufferPool.Get();
+    IOContextTcp* ctx = sIOPoolTcp.GetNE(); // CMaaIOCP::AllocateIOContext();
     if (!ctx)
     {
         return 0;
@@ -803,18 +773,15 @@ int CMaaIOCPSession::PostRead(CMaaIOCPTcpSocket* src) noexcept
     ctx->wsaBuf.len = 0;// BUF_SIZE;
     ctx->flags = 0;
 
-    int x = ++refCount;
-    //__utf8_printf("CMaaIOCPSession: ++%p->refCount=%d\n", this, x);
+    ++refCount;
     AddCtx(ctx, src);
     src->m_rb2 = ctx;
-    if (WSARecv(ctx->m_pSock->m_Socket, &ctx->wsaBuf, 1, NULL, &ctx->flags, &ctx->overlapped, NULL) == SOCKET_ERROR)
+    if (WSARecv(src->m_Socket, &ctx->wsaBuf, 1, NULL, &ctx->flags, &ctx->overlapped, NULL) == SOCKET_ERROR)
     {
         if (WSAGetLastError() != WSA_IO_PENDING)
         {
             RemoveRCtx(ctx);
-            //CMaaIOCP::FreeIOContext(ctx);
-            x = --refCount;
-            //__utf8_printf("--%p->refCount=%d\n", this, x);
+            --refCount;
             return 0;
         }
     }
@@ -837,6 +804,7 @@ void CMaaIOCPTcpSocket::Accept(CMaaIOCPTcpSocket* x) noexcept
             {
                 setsockopt(pConnection->m_Socket, SOL_SOCKET, SO_UPDATE_ACCEPT_CONTEXT, (char*)&m_Socket, sizeof(SOCKET));
                 CreateIoCompletionPort((HANDLE)pConnection->m_Socket, gpIOCPSockThread->m_hIOCP, (ULONG_PTR)newSession, 0);
+                pConnection->UpdateHrTime(e_fds_connected_at_time);
                 if (pConnection->GetDomainSock() == AF_INET6)
                 {
                     _IP6 IpFrom;
@@ -986,6 +954,7 @@ bool CMaaIOCPSockThread::WorkProcess()
                     {
                         try
                         {
+                            s->UpdateHrTime(e_fds_last_receive_time);
                             if (//s->GetDomainSock() == AF_INET6 
                                 u->remoteAddr.ss_family == AF_INET6)
                             {
@@ -1084,6 +1053,7 @@ bool CMaaIOCPSockThread::WorkProcess()
                 lk.Lock();
                 try
                 {
+                    p->UpdateHrTime(e_fds_connected_at_time);
                     char pip[256];
                     if (p->GetDomainSock() == AF_INET6)
                     {
@@ -1161,7 +1131,7 @@ bool CMaaIOCPSockThread::WorkProcess()
         }
 
         // --- 3. ОБРАБОТКА ДИНАМИЧЕСКИХ КОНТЕКСТОВ ТРАФИКА (READ / WRITE) ---
-        IOContext* ctx = CONTAINING_RECORD(lpOverlapped, IOContext, overlapped);
+        IOContextTcp* ctx = CONTAINING_RECORD(lpOverlapped, IOContextTcp, overlapped);
 
         // ПРАВИЛЬНОЕ И БЕЗОПАСНОЕ ЗАКРЫТИЕ СТРИМОВ
         if (!res)// || bytesTransferred == 0)
@@ -1206,14 +1176,11 @@ bool CMaaIOCPSockThread::WorkProcess()
                 {
                     session->RemoveRCtx(ctx);
                     //++gErr1;
-                    //__utf8_printf(">OP R  sIOPool.m_Ref=%d, sIOPool.m_TotalCount=%d, CMaaIOCPTcpSocket2::tot=%d\n", (int)sIOPool.m_Ref, (int)sIOPool.m_TotalCount, -11);// (int)CMaaIOCPTcpSocket2::GetAllocator().GetTotalCount());
                     lk.UnLock();
                 }
                 else
                 {
-                    //CMaaIOCPTcpSocket* srcSock = ctx->m_pSock;
                     session->RemoveRCtx(ctx);
-                    //int Ret = 1;
                     try
                     {
                         if (srcSock->GetSocket() == (SOCKET)-2)
@@ -1224,7 +1191,6 @@ bool CMaaIOCPSockThread::WorkProcess()
                         {
                             srcSock->Notify_Read();
                         }
-                        //Ret = 0;
                     }
                     catch (XTOOIOCPSockClose&)
                     {
@@ -1242,14 +1208,7 @@ bool CMaaIOCPSockThread::WorkProcess()
                         {
                         }
                     }
-                    //session->RemoveCtx(ctx);
-                    //__utf8_printf(">OP R2 sIOPool.m_Ref=%d, sIOPool.m_TotalCount=%d, CMaaIOCPTcpSocket2::tot=%d\n", (int)sIOPool.m_Ref, (int)sIOPool.m_TotalCount, -11);// (int)CMaaIOCPTcpSocket2::GetAllocator().GetTotalCount());
                     lk.UnLock();
-                    //if (Ret)
-                    {
-                        //session->Release();
-                    }
-                    //__utf8_printf("[%d] OP_READ: session->Release()\n", __LINE__);
                 }
                 session->Release();
                 break;
@@ -1272,17 +1231,14 @@ bool CMaaIOCPSockThread::WorkProcess()
                 if (!s || s != ctx->m_pSock)
                 {
                     //++gErr2;
-                    //__utf8_printf("[%d] OP_WRITE: s=%p != %p\n", __LINE__, s, ctx->m_pSock);
                     session->RemoveWCtx(ctx);
-                    //__utf8_printf(">OP W  sIOPool.m_Ref=%d, sIOPool.m_TotalCount=%d, CMaaIOCPTcpSocket2::tot=%d\n", (int)sIOPool.m_Ref, (int)sIOPool.m_TotalCount, -11);// (int)CMaaIOCPTcpSocket2::GetAllocator().GetTotalCount());
                 }
                 else
                 {
-                    //session->RemoveCtx(ctx);
                     try
                     {
                         /*
-                        // make reset in SendData()
+                        // making reset in SendData()
 
                         if (s->GetSocket() == (SOCKET)-2)
                         {
@@ -1291,6 +1247,7 @@ bool CMaaIOCPSockThread::WorkProcess()
                         else
                         */
                         {
+                            s->UpdateHrTime(e_fds_last_sent_time);
                             s->Notify_SendComplete(bytesTransferred);
                         }
                     }
@@ -1312,8 +1269,6 @@ bool CMaaIOCPSockThread::WorkProcess()
                     }
                 }
                 lk.UnLock();
-                //__utf8_printf("[%d] OP_WRITE: session->Release()\n", __LINE__);
-                //__utf8_printf(">OP W2 sIOPool.m_Ref=%d, sIOPool.m_TotalCount=%d, CMaaIOCPTcpSocket2::tot=%d\n", (int)sIOPool.m_Ref, (int)sIOPool.m_TotalCount, -11);// (int)CMaaIOCPTcpSocket2::GetAllocator().GetTotalCount());
                 session->Release();
                 break;
 #if 0
@@ -1322,7 +1277,7 @@ bool CMaaIOCPSockThread::WorkProcess()
                 CMaaIOCPTcpSocket* originalSrc = ctx->m_pSock;
                 CMaaIOCPTcpSocket* originalDst = ctx->dstSock;
 
-                FreeIOContext(ctx);
+                sIOPoolTcp.Put(ctx); //FreeIOContext(ctx);
 
                 CMaaManualMutexLocker1 lk(session->lock);
                 lk.Lock();
@@ -1361,7 +1316,6 @@ CMaaIOCPSocket::CMaaIOCPSocket(CMaaIOCPSession* pSession, int af, int type, int 
 //---------------------------------------------------------------------------
 CMaaIOCPSocket::~CMaaIOCPSocket()
 {
-    //m_TcpSocketFlag = false;
     //RemoveFdSocket(true);
     if (m_Socket != INVALID_SOCKET && m_Socket != (SOCKET)-2)
     {
@@ -1786,8 +1740,6 @@ int gIOCPDisableNagleAlgoritm = -1;
 CMaaIOCPTcpSocket::CMaaIOCPTcpSocket(CMaaIOCPSession* pSession, int domain) // AF_INET
 :   CMaaIOCPSocket(pSession, domain, SOCK_STREAM, IPPROTO_TCP)
 {
-    //m_TcpSocketFlag = true;
-
     InitCounters(false);
     memset(&m_s, 0, sizeof(m_s));
     memset(&m_io_connect, 0, sizeof(m_io_connect)); //(WSAOVERLAPPED));
@@ -1807,20 +1759,10 @@ CMaaIOCPTcpSocket::CMaaIOCPTcpSocket(CMaaIOCPSession* pSession, int domain) // A
         DisableNagleAlgoritm(gIOCPDisableNagleAlgoritm != 0);
     }
 
-    /*
-     char txt[1024];
-     sprintf(txt, "CMaaIOCPTcpSocket::CMaaIOCPTcpSocket(): this = %p\n", this);
-     ExtLog(txt);
-    */
-    if (pSession)
-    {
-        int x = ++pSession->refCount;
-        //__utf8_printf("[%d] pSession: ++%p->refCount=%d\n", __LINE__, pSession, x);
-    }
+    pSession && ++pSession->refCount;
 }
 CMaaIOCPTcpSocket::~CMaaIOCPTcpSocket()
 {
-    //__utf8_printf("CMaaIOCPTcpSocket::~CMaaIOCPTcpSocket()\n");
     if (m_pAcceptContext)
     {
         bool b = false;
@@ -1939,7 +1881,7 @@ int CMaaIOCPTcpSocket::SendData(const void* Buffer, int Size, IOContextBufferBas
                 {
                     m_wb2->m_pBuf->ReturnToPool();
                 }
-                FreeIOContext(m_wb2);
+                sIOPoolTcp.Put(m_wb2); //FreeIOContext(m_wb2);
             }
             m_wb2 = nullptr;
         }
@@ -1952,7 +1894,6 @@ int CMaaIOCPTcpSocket::SendData(const void* Buffer, int Size, IOContextBufferBas
         const int r = Size <= m_bytesTransferred ? Size : m_bytesTransferred;
         if (r)
         {
-            //UpdateHrTime(e_fds_last_sent_time);
             if (m_BytesSend == (_qword)-1)
             {
                 m_BytesSend = 0;
@@ -1977,7 +1918,7 @@ int CMaaIOCPTcpSocket::SendData(const void* Buffer, int Size, IOContextBufferBas
     m_pSession && ++m_pSession->refCount;
     m_bSend = true;
 
-    IOContext* ctx = m_wb2 ? m_wb2->Reuse() : AllocateIOContext();
+    IOContextTcp* ctx = m_wb2 ? m_wb2->Reuse() : sIOPoolTcp.GetNE(); // AllocateIOContext();
     if (!ctx)
     {
         CloseByException("buff");
@@ -1992,12 +1933,10 @@ int CMaaIOCPTcpSocket::SendData(const void* Buffer, int Size, IOContextBufferBas
     ctx->flags = 0;
     m_pSession && m_pSession->AddOverCtx(ctx, this);
     m_wb2 = ctx;
-    //__utf8_printf(">W2 sIOPool.m_Ref=%d, sIOPool.m_TotalCount=%d, CMaaIOCPTcpSocket2::tot=%d\n", (int)sIOPool.m_Ref, (int)sIOPool.m_TotalCount, (int)CMaaIOCPTcpSocket2::GetAllocator().GetTotalCount());
     if (WSASend(m_Socket, &m_wb2->wsaBuf, 1, &m_wb2->bytesSent, 0, &m_wb2->overlapped, NULL) == SOCKET_ERROR)
     {
         if (WSAGetLastError() != WSA_IO_PENDING)
         {
-            //__utf8_printf("++send: err// m_pSession && --m_pSession->refCount;\n");
             if (m_pSession)
             {
                 --m_pSession->refCount;
@@ -2005,10 +1944,9 @@ int CMaaIOCPTcpSocket::SendData(const void* Buffer, int Size, IOContextBufferBas
             }
             else // impossible
             {
-                FreeIOContext(m_wb2);
+                sIOPoolTcp.Put(m_wb2); //FreeIOContext(m_wb2);
             }
             m_wb2 = nullptr;
-            //__utf8_printf(">W3 sIOPool.m_Ref=%d, sIOPool.m_TotalCount=%d, CMaaIOCPTcpSocket2::tot=%d\n", (int)sIOPool.m_Ref, (int)sIOPool.m_TotalCount, (int)CMaaIOCPTcpSocket2::GetAllocator().GetTotalCount());
             //Notify_Error();
             ResetByException("send()");
         }
@@ -2038,7 +1976,7 @@ int CMaaIOCPTcpSocket::RecvData(void* Buffer, int Size)
     }
     else if (r)
     {
-        //UpdateHrTime(e_fds_last_receive_time);
+        UpdateHrTime(e_fds_last_receive_time);
         if (m_BytesRecv == (_qword)-1)
         {
             m_BytesRecv = 0;
@@ -2066,26 +2004,15 @@ int CMaaIOCPTcpSocket::Connect(_IP Ip, _Port Port)
         return -1;
     }
 
-    //CMaaIOCP::CMaaIOCPSession* pSession = (CMaaIOCP::CMaaIOCPSession*)m_pSession;
     m_io_connect.overlapped.Internal = (ULONG_PTR)OP_CONNECT;
     m_io_connect.opType = OP_CONNECT;
-    int x = ++m_pSession->refCount;
-    //__utf8_printf("m_pSession: %p->refCount=%d\n", m_pSession, x);
+    ++m_pSession->refCount;
 
-    //SOCKET s = newSession->serverSock->m_Socket;
     if (!gfnConnectEx(m_Socket, (const sockaddr*)&m_s.m_sin, (int)sizeof(m_s.m_sin), NULL, 0, NULL, &m_io_connect.overlapped) && WSAGetLastError() != ERROR_IO_PENDING)
     {
-        //try
-        {
-            //pSession->CloseSockets();
-            CMaaString txt;
-            txt.Format("connect (%I, %d)", Ip, Port);
-            ResetByException(txt);
-        }
-        //catch (...)
-        //{
-        //}
-        //pSession->Release();
+        CMaaString txt;
+        txt.Format("connect (%I, %d)", Ip, Port);
+        ResetByException(txt);
         return -1;
     }
 
@@ -2254,23 +2181,13 @@ int CMaaIOCPTcpSocket::Connect6(const _byte * Ip6, _Port Port)
     //CMaaIOCP::CMaaIOCPSession* pSession = (CMaaIOCP::CMaaIOCPSession*)m_pSession;
     m_io_connect.overlapped.Internal = (ULONG_PTR)OP_CONNECT;
     m_io_connect.opType = OP_CONNECT;
-    int x = ++m_pSession->refCount;
-    //__utf8_printf("m_pSession: ++%p->refCount=%d\n", m_pSession, x);
+    ++m_pSession->refCount;
 
-    //SOCKET s = newSession->serverSock->m_Socket;
     if (!gfnConnectEx(m_Socket, (const sockaddr*)&m_s.m_sin6, (int)sizeof(m_s.m_sin6), NULL, 0, NULL, &m_io_connect.overlapped) && WSAGetLastError() != ERROR_IO_PENDING)
     {
-        //try
-        {
-            //pSession->CloseSockets();
-            CMaaString txt;
-            txt.Format("connect (%J, %d)", Ip6, Port);
-            ResetByException(txt);
-        }
-        //catch (...)
-        //{
-        //}
-        //pSession->Release();
+        CMaaString txt;
+        txt.Format("connect (%J, %d)", Ip6, Port);
+        ResetByException(txt);
         return -1;
     }
     return 0;
@@ -2774,11 +2691,7 @@ CMaaIOCPUdpSocket::CMaaIOCPUdpSocket(CMaaIOCPSession* pSession, int domain)
     BOOL bNewBehavior = FALSE;
     DWORD dwBytesReturned = 0;
     WSAIoctl(m_Socket, SIO_UDP_CONNRESET, &bNewBehavior, sizeof(bNewBehavior), nullptr, 0, &dwBytesReturned, nullptr, nullptr);
-    if (pSession)
-    {
-        int x = ++pSession->refCount;
-        //__utf8_printf("[%d] pSession: ++%p->refCount=%d\n", __LINE__, pSession, x);
-    }
+    pSession && ++pSession->refCount;
 }
 //---------------------------------------------------------------------------
 CMaaIOCPUdpSocket::~CMaaIOCPUdpSocket()
@@ -2981,7 +2894,7 @@ CMaaIOCPUdpServer::CMaaIOCPUdpServer(CMaaIOCPSession* pSession, _Port Port, cons
 // Вспомогательная функция запуска асинхронного чтения
 void CMaaIOCPUdpServer::PostRecv()
 {
-    IOContextUdp * ctx = new IOContextUdp;
+    IOContextUdp* ctx = sIOPoolUdp.GetNE(); // TL_NEW IOContextUdp;
     if (!ctx)
     {
         Error("PostRecv() - new");
@@ -2991,7 +2904,7 @@ void CMaaIOCPUdpServer::PostRecv()
     ctx->pSock = this;
 
     m_pSession->m_CtxList.AddAtBack(ctx);
-    int res = WSARecvFrom(m_Socket, &ctx->wsaBuf, 1, nullptr, &ctx->flags, (sockaddr*)&ctx->remoteAddr, &ctx->remoteAddrLen, &ctx->overlapped, nullptr);
+    const int res = WSARecvFrom(m_Socket, &ctx->wsaBuf, 1, nullptr, &ctx->flags, (sockaddr*)&ctx->remoteAddr, &ctx->remoteAddrLen, &ctx->overlapped, nullptr);
 
     if (res == SOCKET_ERROR && WSAGetLastError() != WSA_IO_PENDING)
     {
@@ -3006,7 +2919,7 @@ void CMaaIOCPUdpServer::PostRecv()
 // Вспомогательная функция запуска асинхронной отправки
 void CMaaIOCPUdpSocket::PostSend(const void* data, int len, _IP Ip, _Port Port)
 {
-    IOContextUdp* ctx = new IOContextUdp;
+    IOContextUdp* ctx = sIOPoolUdp.GetNE(); // TL_NEW IOContextUdp;
     if (!ctx)
     {
         Error("PostSend() - new");
@@ -3035,13 +2948,13 @@ void CMaaIOCPUdpSocket::PostSend(const void* data, int len, _IP Ip, _Port Port)
     else
     {
         ++m_PendingSend;
-        //UpdateHrTime(e_fds_last_sent_time);
+        UpdateHrTime(e_fds_last_sent_time);
     }
 }
 // Вспомогательная функция запуска асинхронной отправки
 void CMaaIOCPUdpSocket::PostSend6(const void* data, int len, const _IP6 &Ip6, _Port Port)
 {
-    IOContextUdp* ctx = new IOContextUdp;
+    IOContextUdp* ctx = sIOPoolUdp.GetNE(); // TL_NEW IOContextUdp;
     if (!ctx)
     {
         Error("PostSend6() - new");
@@ -3070,7 +2983,7 @@ void CMaaIOCPUdpSocket::PostSend6(const void* data, int len, const _IP6 &Ip6, _P
     else
     {
         ++m_PendingSend;
-        //UpdateHrTime(e_fds_last_sent_time);
+        UpdateHrTime(e_fds_last_sent_time);
     }
 }
 void CMaaIOCPUdpServer::AddMembership(_IP MulticastAddr /*= CMaaIpAddress(224,0,0,0)*/, _IP InterfaceIpOrIndex /*= 0*/)
@@ -3534,6 +3447,7 @@ void CMaaUnivIOCPServer::Accept(CMaaIOCPTcpSocket* x) noexcept
             {
                 setsockopt(pConnection->m_Socket, SOL_SOCKET, SO_UPDATE_ACCEPT_CONTEXT, (char*)&m_Socket, sizeof(SOCKET));
                 CreateIoCompletionPort((HANDLE)pConnection->m_Socket, gpIOCPSockThread->m_hIOCP, (ULONG_PTR)newSession, 0);
+                pConnection->UpdateHrTime(e_fds_connected_at_time);
                 if (pConnection->GetDomainSock() == AF_INET6)
                 {
                     _IP6 IpFrom;
@@ -3589,10 +3503,7 @@ CMaaIOCPSocketTimer::CMaaIOCPSocketTimer(int PeriodUs) noexcept
     //m_bActive = false;
     m_PeriodUs = PeriodUs;
     //m_pFdSockets = nullptr;
-
-    //#ifdef __SOCK_NEW_TIMERS
-        //m_Handle = nullptr;
-    //#endif
+    //m_Handle = nullptr;
 }
 CMaaIOCPSocketTimer::~CMaaIOCPSocketTimer()
 {
@@ -4012,7 +3923,6 @@ int CMaaIOCPSockThread::GetWaitForTime(int us) noexcept
             break;
         }
     }
-    ////m_TimerMutex.UnLockM();
     if (t)
     {
         int us2 = us;
@@ -4054,11 +3964,19 @@ _qword CMaaIOCPSockThread::GetTime() noexcept
 
 //---------------------------------------------------------------------------
 #ifdef TOOLSLIB_IOCP_TEST
-//extern CMaaNetBuffer<IOContext> sIOPool;
+//extern CMaaNetBuffer<IOContextTcp> sIOPoolTcp;
+//---------------------------------------------------------------------------
+CMaaNetBuffer<IOContextTcpBuffer> gIOBufferPool;
+//---------------------------------------------------------------------------
+void IOContextTcpBuffer::ReturnToPool() noexcept
+{
+    gIOBufferPool.Put(this);
+}
+//---------------------------------------------------------------------------
 class CMaaIOCPTcpSocket2 : public CMaaIOCPTcpSocket
 {
 protected:
-    IOContextBuffer* m_rb = nullptr, * m_wb = nullptr;
+    IOContextTcpBuffer* m_rb = nullptr, * m_wb = nullptr;
     int m_WLen = 0;
 public:
     CMaaIOCPSockTimerT<CMaaIOCPTcpSocket2> m_Timer0, m_Timer1, m_Timer2, m_Timer3/*1 sec speed timer*/;
@@ -4113,7 +4031,7 @@ public:
         /*
         {
             m_pSession&& m_pSession->RemoveCtx(m_rb);
-            FreeIOContext(m_rb);
+            sIOPoolTcp.Put(m_rb); //FreeIOContext(m_rb);
             m_rb = nullptr;
         }
         */
@@ -4161,9 +4079,6 @@ public:
                 CloseByException("Timer");
             }
             break;
-        //case 2:
-            //__utf8_printf("SockCount-66/T=%d/%d, e=%d/%d, sIOPool.R/T=%d/%d, gIOBufferPool.R/T=%d/%d\n", (int)gIOCPTcpSockCount-66, (int)CMaaIOCPTcpSocket2::GetAllocator().GetTotalCount(), (int)gErr1, (int)gErr2, (int)sIOPool.m_Ref, (int)sIOPool.m_TotalCount, (int)gIOBufferPool.m_Ref, (int)gIOBufferPool.m_TotalCount);
-            //return;
         }
         //__utf8_printf("%p: CMaaIOCPTcpSocket2::OnTimer(%d)\n", this, f);
     }
@@ -4257,8 +4172,6 @@ public:
     }
     int Notify_Read() override
     {
-        //__utf8_printf(">R  sIOPool.m_Ref=%d, sIOPool.m_TotalCount=%d, CMaaIOCPTcpSocket2::tot=%d\n", (int)sIOPool.m_Ref, (int)sIOPool.m_TotalCount, (int)CMaaIOCPTcpSocket2::GetAllocator().GetTotalCount());
-        //__utf8_printf("%p: Notify_Read()\n", this);
         if (!m_rb)
         {
             m_rb = gIOBufferPool.GetNE();
@@ -4282,7 +4195,7 @@ public:
         {
             //__utf8_printf(u8"[Proxy]F Получен FIN-пакет. Закрываем текущее плечо сокета...\n");
 
-            //FreeIOContext(m_rb); m_rb = nullptr;
+            //sIOPoolTcp.Put(m_rb); m_rb = nullptr; //FreeIOContext(m_rb); m_rb = nullptr;
 
             //EnterCriticalSection(&session->lock);
             //session->lock.lock();
@@ -4318,12 +4231,9 @@ public:
     }*/
     int Notify_Write() override
     {
-        //__utf8_printf(">W  sIOPool.m_Ref=%d, sIOPool.m_TotalCount=%d, CMaaIOCPTcpSocket2::tot=%d\n", (int)sIOPool.m_Ref, (int)sIOPool.m_TotalCount, (int)CMaaIOCPTcpSocket2::GetAllocator().GetTotalCount());
-        //__utf8_printf("%p: Notify_Write() %d\n", this);
         if (!m_wb)
         {
             IOCP_WARN(__utf8_printf("%p: !Notify_Write %d\n", this, (int)m_bytesTransferred));
-            //__utf8_printf(">W5 sIOPool.m_Ref=%d, sIOPool.m_TotalCount=%d, CMaaIOCPTcpSocket2::tot=%d\n", (int)sIOPool.m_Ref, (int)sIOPool.m_TotalCount, (int)CMaaIOCPTcpSocket2::GetAllocator().GetTotalCount());
             return 0; /**/
         }
         //__utf8_printf("%p: Notify_Write %d\n", this, (int)m_bytesTransferred);
@@ -4347,7 +4257,6 @@ public:
                     //__utf8_printf("%p: !\n", this);
                 }
                 // OK или уже есть активный read (m_rb2 != nullptr)
-            //__utf8_printf(">W5 sIOPool.m_Ref=%d, sIOPool.m_TotalCount=%d, CMaaIOCPTcpSocket2::tot=%d\n", (int)sIOPool.m_Ref, (int)sIOPool.m_TotalCount, (int)CMaaIOCPTcpSocket2::GetAllocator().GetTotalCount());
             }
             else
             {
@@ -4449,11 +4358,8 @@ public:
     {
         if (f == 2)
         {
-            //__utf8_printf("SockCount-64/T=%d/%d, sess.R/T=%d/%d, e=%d/%d, sIOPool.R/T=%d/%d, gIOBufferPool.R/T=%d/%d\n", (int)gIOCPTcpSockCount - 64, (int)CMaaIOCPTcpSocket2::GetAllocator().GetTotalCount(), CMaaIOCPSession::GetAllocator().GetRef(), CMaaIOCPSession::GetAllocator().GetTotalCount(), (int)gErr1, (int)gErr2, (int)sIOPool.m_Ref, (int)sIOPool.m_TotalCount, (int)gIOBufferPool.m_Ref, (int)gIOBufferPool.m_TotalCount);
-            //return;
             __utf8_printf("Closing %s server socket\n", GetDomainSock() == AF_INET6 ? "TCPv6" : "TCPv4");
         }
-        //__utf8_printf("%p: CMaaIOCPTcpSocket2::OnTimer(%d)\n", this, f);
         CloseByException("Timer");
     }
 };
@@ -4523,11 +4429,8 @@ public:
     {
         if (f == 2)
         {
-            //__utf8_printf("SockCount-64/T=%d/%d, sess.R/T=%d/%d, e=%d/%d, sIOPool.R/T=%d/%d, gIOBufferPool.R/T=%d/%d\n", (int)gIOCPTcpSockCount - 64, (int)CMaaIOCPTcpSocket2::GetAllocator().GetTotalCount(), CMaaIOCPSession::GetAllocator().GetRef(), CMaaIOCPSession::GetAllocator().GetTotalCount(), (int)gErr1, (int)gErr2, (int)sIOPool.m_Ref, (int)sIOPool.m_TotalCount, (int)gIOBufferPool.m_Ref, (int)gIOBufferPool.m_TotalCount);
-            //return;
             __utf8_printf("Closing %s server socket\n", GetDomainSock() == AF_INET6 ? "UDPv6" : "UDPv4");
         }
-        //__utf8_printf("%p: CMaaIOCPTcpSocket2::OnTimer(%d)\n", this, f);
         CloseByException("Timer");
     }
 };
@@ -4583,7 +4486,15 @@ m_pOtherSide
         while (!b)
         {
             b = thr0.Wait(1000);
-            __utf8_printf("SockCount-64/T=%d/%d, sess.R/T=%d/%d, e=%d/%d, sIOPool.R/T=%d/%d, gIOBufferPool.R/T=%d/%d\n", (int)gIOCPTcpSockCount - 64, (int)CMaaIOCPTcpSocket2::GetAllocator().GetTotalCount(), CMaaIOCPSession::GetAllocator().GetRef(), CMaaIOCPSession::GetAllocator().GetTotalCount(), (int)gErr1, (int)gErr2, (int)sIOPool.m_Ref, (int)sIOPool.m_TotalCount, (int)gIOBufferPool.m_Ref, (int)gIOBufferPool.m_TotalCount);
+            __utf8_printf("SockCount-64/T=%d/%d, sess.R/T=%d/%d, e=%d/%d, ioTcp.R/T=%d/%d, t.R/T=%d/%d, u.R/T=%d/%d\n",
+                (int)gIOCPTcpSockCount - 64, (int)CMaaIOCPTcpSocket2::GetAllocator().GetTotalCount(),
+                (int)CMaaIOCPSession::GetAllocator().GetRef(), (int)CMaaIOCPSession::GetAllocator().GetTotalCount(),
+                (int)gErr1, (int)gErr2,
+                (int)sIOPoolTcp.m_Ref, (int)sIOPoolTcp.m_TotalCount,
+                (int)gIOBufferPool.m_Ref, (int)gIOBufferPool.m_TotalCount,
+                //(int)IOContextUdp::GetAllocator().GetRef(), (int)IOContextUdp::GetAllocator().GetTotalCount()
+                (int)sIOPoolUdp.m_Ref, (int)sIOPoolUdp.m_TotalCount
+                );
         }
         //thr0.Wait(INFINITE);
         //thr0.Wait(1 * 60000);
