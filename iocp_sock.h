@@ -93,14 +93,15 @@ struct IOContextBase : public IOContextBase0
     WSABUF wsaBuf;
     CMaaIOCPSession* m_pSession;
     CMaaIOCPSocket* pSock;
+    DWORD m_DelFlag;
 };
 
 // TCP
 struct IOContextTcp : public IOContextBase
 {
+    DWORD bytesSent;
     CMaaIOCPTcpSocket* m_pSock;
     IOContextBufferBase* m_pBuf;
-    DWORD bytesSent;
 
     IOContextTcp() noexcept
     {
@@ -119,20 +120,20 @@ struct IOContextTcp : public IOContextBase
 static constexpr int MAX_UDP_BUFFER_SIZE = 65535 - 20 - 8 + 1; // = 65507 + 1; // Максимальный размер UDP-пакета + 1
 struct IOContextUdp : public IOContextBase
 {
-    sockaddr_storage remoteAddr;
     int remoteAddrLen; // = sizeof(sockaddr_storage);
+    sockaddr_storage remoteAddr;
     char data[MAX_UDP_BUFFER_SIZE];
 
     IOContextUdp() noexcept
     {
-        memset(this, 0, (char*)&remoteAddrLen/*data*/ - (char*)this);
+        memset(this, 0, (char*)data - (char*)this);
         remoteAddrLen = sizeof(sockaddr_storage);
         wsaBuf.buf = data;
         wsaBuf.len = sizeof(data);
     }
 };
 
-struct CMaaIOCPSession : public CMaaDLink
+struct CMaaIOCPSession : public CMaaSLink
 {
     std::atomic<int> refCount = 0;
     DWORD m_Time = 0;
@@ -177,6 +178,15 @@ struct CMaaIOCPSession : public CMaaDLink
     void RemoveRCtx(IOContextBase* ctx) noexcept;
     void RemoveWCtx(IOContextBase* ctx) noexcept;
     void NullCtxBySock(const CMaaIOCPSocket* pSock) noexcept;
+    void MarkNullCtxBySock(const CMaaIOCPSocket* pSock) noexcept;
+
+    // compatible stub
+    constexpr static int ActMode(int Mode, int Act) noexcept
+    {
+        Mode = (Mode | Act) & ~((Act & (CMaaEnum::eDisableAll | CMaaEnum::eDisableAllEvents | CMaaEnum::eDisableHold)) >> CMaaEnum::eDisableShift);
+        Mode = Mode & ~(CMaaEnum::eDisableAll | CMaaEnum::eDisableAllEvents | CMaaEnum::eDisableHold);
+        return Mode;
+    }
 
     ADD_ALLOCATOR(CMaaIOCPSession)
 };
@@ -192,8 +202,8 @@ struct IOContextTcpBuffer : public IOContextBufferBase
     }
     void ReturnToPool() noexcept override;
 };
-//extern CMaaNetBuffer<IOContextTcpBuffer> gIOBufferPool;
-//extern CMaaNetBuffer<IOContextUdp> sIOPoolUdp;
+extern CMaaNetBuffer<IOContextTcpBuffer> gIOBufferPool;
+extern CMaaNetBuffer<IOContextUdp> sIOPoolUdp;
 
 class CMaaIOCP : public CMaaEnum
 {
@@ -271,25 +281,13 @@ public:
     }
 protected:
     CMaaHeap<_qword, CMaaIOCPSocketTimer*> m_TimerHeap;
-    CMaaDListAD<CMaaIOCPSession> m_OldSessions;
+    CMaaSList2AD<CMaaIOCPSession> m_OldSessions;
 
     CMaaDList<SCmd> m_List;
     CMaaDList<CMaaIOCPSockThread> m_ChildThreads;
     std::atomic<int> m_Refs;
     CMaaLiteMutex m_Mutex;
-    void CleanupOldSessions() noexcept
-    {
-        m_TimerMutex.lock();
-        const DWORD t = GetTickCount();
-        CMaaIOCPSession* p;
-        // deleting old sessions after a 2000 ms timeout is needed to complete asynchronous read/write operations by errors.
-        while ((p = m_OldSessions.LookAtFront()) && (_sdword)(t - p->m_Time) > 2000)
-        {
-            delete m_OldSessions.GetFromFront();
-            //__utf8_printf("сессия %p окончательно удалена, refs=%d\n", p, (int)CMaaIOCPSession::GetAllocator().GetRef());
-        }
-        m_TimerMutex.unlock();
-    }
+    void CleanupOldSessions() noexcept;
 public:
     WSAEVENT m_hWakeup;
     //std::atomic<unsigned char> m_WakeUpFlags;
@@ -365,7 +363,7 @@ public:
 
     CMaaIOCPSocketTimer(int PeriodUs = 0) noexcept;
     virtual ~CMaaIOCPSocketTimer();
-    void Attach(/*CMaaFdSockets* pFdSockets*/) noexcept;
+    void Attach(/* CMaaIOCPSession* pSession = nullptr */) noexcept;
     bool Start2(_qword PeriodUs, int iWakeUp) noexcept;
     bool Start1(_qword PeriodUs = 0) noexcept
     {
@@ -493,7 +491,7 @@ public:
     DWORD m_dwCloseError = (DWORD)-1;
 
     IOContextTcp* m_rb2 = nullptr, * m_wb2 = nullptr;
-    int m_PendingRecv = 0, m_PendingSend = 0;
+    //int m_PendingRecv = 0, m_PendingSend = 0;
 
     CMaaIOCPSession* m_pSession;
     int m_bytesTransferred = 0, m_bSend = 0;
@@ -502,13 +500,15 @@ public:
     ~CMaaIOCPSocket();
 
     SOCKET GetSocket() const noexcept;
-    SOCKET GetSocket2() const noexcept;
-    void   SetSocket(SOCKET s, int domain = -1) noexcept /*~~~*/;
+    void SetSocket(SOCKET s, int domain = -1) noexcept /*~~~*/;
     void SwapSockets(SOCKET& s, int& domain) noexcept;
+    CMaaIOCPSession* GetSession() const noexcept { return m_pSession; }
 
     virtual int Notify_Read();
     virtual int Notify_Write();
     virtual int Notify_Error();
+    virtual int Notify_PostRead(int Mode);
+    virtual int Notify_PostWrite(int Mode);
     virtual void Notify_Act() noexcept;
     virtual int Notify_Accepted(_IP IpFrom, _Port Port);
     virtual int Notify_Connected(_IP Ip, _Port Port, const char* DnsName);
@@ -529,8 +529,6 @@ public:
     static void StaticError(const char* msg);
     int CloseByException(const char* msg = nullptr);
     int Close();
-    static void Delete(CMaaIOCPSocket *p) noexcept;
-    void Delete() noexcept;
     int ResetByException(const char* msg = nullptr);
 
     //void AddFdSocket();
@@ -666,6 +664,9 @@ public:
     bool DisableNagleAlgoritm(bool bDisable = true, SOCKET s = INVALID_SOCKET) const noexcept;
     _qword GetDataSentSize() const noexcept { return m_BytesSend; }
     _qword GetReceivedDataSize() const noexcept { return m_BytesRecv; }
+    static bool IsClosed(int LastReceivedLen) noexcept { return LastReceivedLen <= 0; }
+    static int ChangeFdModeEx(int, bool b = false) noexcept { return 0; }
+    virtual void ChangeFdMode(int Mode) noexcept {}
 
     //ADD_ALLOCATOR(CMaaIOCPTcpSocket)
 };

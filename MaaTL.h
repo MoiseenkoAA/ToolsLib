@@ -152,6 +152,10 @@ extern std::atomic<_qword> gHashTablesAllocSize;
 #endif
 //---------------------------------------------------------------------------
 
+
+
+
+
 #ifndef TOOLSLIB_MAX_SPEED
 #define __ALLOCATOR_FILL
 #ifdef TOOLSLIB_AUTO_SQUEEZE_HASH_TABLE
@@ -162,6 +166,17 @@ extern std::atomic<_qword> gHashTablesAllocSize;
 #define __ALLOCATOR_FILL_INIT_CHAR 0xaa
 #define __ALLOCATOR_FILL_ALLOC_CHAR 0xdd
 #define __ALLOCATOR_FILL_FREE_CHAR 0xee
+
+//#define __ALLOCATOR_FILL
+#if 0
+#define __ALLOCATOR_FILL
+#undef __ALLOCATOR_FILL_INIT_CHAR
+#undef __ALLOCATOR_FILL_ALLOC_CHAR
+#undef __ALLOCATOR_FILL_FREE_CHAR
+#define __ALLOCATOR_FILL_INIT_CHAR 0x00
+#define __ALLOCATOR_FILL_ALLOC_CHAR 0x00
+#define __ALLOCATOR_FILL_FREE_CHAR 0x00
+#endif
 
 #define T_NULL(T) static_cast<T>(nullptr)
 
@@ -3208,6 +3223,8 @@ public:
     }
     bool PreAllocate(size_t CountTotal, size_t FreeCountRequired = 0, size_t CountAdd = 0) // noexcept(noexcept_new)
     {
+        Locker lk(false);
+
         const size_t cnt1 = m_TotalCount;
         while(m_TotalCount < CountTotal || m_FreeCount < FreeCountRequired || m_TotalCount - cnt1 < CountAdd)
         {

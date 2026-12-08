@@ -875,7 +875,7 @@ public:
 #endif
 
 private:
-    bool m_bActive = false, m_Padding[7];
+    bool m_bActive = false, m_Padding[3];
 public:
 #ifndef __SOCK_NEW_TIMERS
     bool m_TmpFlg;
@@ -986,13 +986,13 @@ public:
 //---------------------------------------------------------------------------
 template<class S> class CMaaSockTimerT : public CMaaSocketTimer
 {
-    S * pS;
     int f;
+    S * pS;
 public:
     CMaaSockTimerT(S * s, int Func = 1) noexcept
     {
-        pS = s;
         f = Func;
+        pS = s;
     }
     ~CMaaSockTimerT()
     {
@@ -1101,7 +1101,7 @@ public:
 //  TCP sockets & services
 //
 //---------------------------------------------------------------------------
-class ToolsExport CMaaTcpSocket : public CMaaSocket
+class CMaaTcpSocket : public CMaaSocket
 {
     class CCloseTimer : public CMaaSocketTimer
     {
@@ -1126,7 +1126,7 @@ protected:
 #endif
 public:
 #ifdef _WIN32
-    DWORD m_dwLastSendErr = 0;
+    //DWORD m_dwLastSendErr = 0;
 #endif
     CCloseTimer m_CloseTimer;
 #ifdef __SHAPERS
@@ -1139,6 +1139,9 @@ public:
     virtual void CheckConditions(CMaaTcpShaper * pShaper) {} // != nullptr
 #endif
     sin46 m_s; // m_sin, m_sin6
+#ifdef _WIN32
+    DWORD m_dwLastSendErr = 0;
+#endif
 
     CMaaTcpSocket(CMaaFdSockets *pFdSockets, int domain = AF_INET);
     ~CMaaTcpSocket();
@@ -1256,7 +1259,7 @@ public:
 //---------------------------------------------------------------------------
 class ToolsExport CMaaUdpClient : public CMaaUdpSocket
 {
-    _Port  m_Port;
+    _Port  m_Port, m_wPadding;
     _IP    m_Ip;
 
 public:
@@ -1361,7 +1364,6 @@ protected:
     CMaaDList<SCmd> m_List;
     CMaaDList<CMaaSockThread> m_ChildThreads;
     std::atomic<int> m_Refs;
-    bool m_bExiting;
     CMaaLiteMutex m_Mutex;
 #ifdef __unix__
     //friend class CMaaWakeUpPair;
@@ -1372,13 +1374,15 @@ public:
     //HANDLE m_hWakeup;
     WSAEVENT m_hWakeup;
 #endif
+    int Id;
+protected:
+    bool m_bExiting;
+public:
     std::atomic<unsigned char> m_WakeUpFlags;
 public:
     CMaaSockThread * m_pParent;
     CMaaFdSockets * m_pFdSockets;
     void RemoveWakeUpPair() noexcept;
-
-    int Id;
 
     CMaaSockThread(CMaaSockThread * pParent);
     /*virtual*/ ~CMaaSockThread();
@@ -1486,6 +1490,11 @@ protected:
 #ifndef _WIN32
     int m_SelectArraysUsedCount = 0;
 #endif
+private:
+    bool m_bForceMode;
+public:
+    bool m_bLook, m_bPadding[2];
+protected:
     CMaaPtr_<CMaaSocket *, 1> m_SelectSockets;
     CMaaPtr_<int, 1> m_SelectModes;
 #ifdef _WIN32
@@ -1501,7 +1510,7 @@ protected:
 public:
     //CMaaAutoInitObject<int, 0> m_temp_SelectFlag;
 
-    CMaaLiteMutex m_TimerMutex;
+    //CMaaLiteMutex m_TimerMutex;
     CMaaSockThread * m_pThread;
 
 #ifdef __SOCK_NEW_TIMERS
@@ -1583,9 +1592,10 @@ public:
     void close_epoll_fd() noexcept;// { FXX_epollfd(); }
     void SetCloseOnExec_epool_fd(bool bSet = true, bool bThrow = true);
 private:
-    bool m_bForceMode;
+    //bool m_bForceMode;
 public:
-    bool m_bLook;
+    //bool m_bLook;
+    CMaaLiteMutex m_TimerMutex;
     void LookEp(bool bLook = true) noexcept;
 
     CMaaFdSockets(CMaaSockThread * pThread);

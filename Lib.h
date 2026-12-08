@@ -72,7 +72,9 @@ template<> CMaaString CMaaRBTree<_IP, CMaaColorRanges<_IP>::Data>::Node2Text(CMa
 class CMaaGeo1
 {
     CMaaColorRanges<_IP, unsigned char> r;
+    char m_Padding1;
     CMaaColorRanges<_IP6, unsigned char> r6;
+    char m_Padding2;
 public:
     struct C
     {
@@ -119,7 +121,7 @@ private:
     bool LoadIPv6();
     bool LoadAliases();
 public:
-    int m_DefaultLevel = 0x101;
+    int m_DefaultLevel = 0x101, m_iPadding;
     static constexpr int s_PresetLevelsCount = 9;
     static constexpr int s_PresetLevels[s_PresetLevelsCount] = { 0, 1, 2, 0x100, 0x101, 0x102, 0x200, 0x201, 0x202 };
     CMaaGeo1(const CMaaString& Path1 = ".\\", const CMaaString& Path2 = ".\\", const CMaaString& Rus = gsCMaaStringZ);
