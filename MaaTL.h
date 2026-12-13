@@ -3221,19 +3221,29 @@ public:
     {
         return AllocatorType;
     }
-    bool PreAllocate(size_t CountTotal, size_t FreeCountRequired = 0, size_t CountAdd = 0) // noexcept(noexcept_new)
+    bool PreAllocateUl(size_t CountTotal, size_t FreeCountRequired = 0, size_t CountAdd = 0) // noexcept(noexcept_new)
     {
-        Locker lk(false);
-
         const size_t cnt1 = m_TotalCount;
-        while(m_TotalCount < CountTotal || m_FreeCount < FreeCountRequired || m_TotalCount - cnt1 < CountAdd)
+        while (m_TotalCount < CountTotal || m_FreeCount < FreeCountRequired || m_TotalCount - cnt1 < CountAdd)
         {
-            if  (Alloc() < 0)
+            if (Alloc() < 0)
             {
                 return false;
             }
         }
         return true;
+    }
+    bool PreAllocate(size_t CountTotal, size_t FreeCountRequired = 0, size_t CountAdd = 0) // noexcept(noexcept_new)
+    {
+        if constexpr (AllocatorType >= 0)
+        {
+            Locker lk(false);
+            return PreAllocateUl(CountTotal, FreeCountRequired, CountAdd);
+        }
+        else
+        {
+            return PreAllocateUl(CountTotal, FreeCountRequired, CountAdd);
+        }
     }
     // Is mem ptr preallocated and aligned to object
     bool IsObjPtr(const T* ptr) const

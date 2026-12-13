@@ -132,6 +132,8 @@ struct IOContextUdp : public IOContextBase
         wsaBuf.len = sizeof(data);
     }
 };
+extern CMaaNetBuffer<IOContextTcp> sIOPoolTcp;
+extern CMaaNetBuffer<IOContextUdp> sIOPoolUdp; // +Buffer
 
 struct CMaaIOCPSession : public CMaaSLink
 {
@@ -504,6 +506,8 @@ public:
     void SwapSockets(SOCKET& s, int& domain) noexcept;
     CMaaIOCPSession* GetSession() const noexcept { return m_pSession; }
 
+    //virtual void Notify_PreRead() noexcept;
+    //virtual void Notify_PreWrite() noexcept;
     virtual int Notify_Read();
     virtual int Notify_Write();
     virtual int Notify_Error();

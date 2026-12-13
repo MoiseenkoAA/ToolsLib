@@ -1563,7 +1563,7 @@ char * _IP6::ToString(char *pstr) const noexcept
 }
 CMaaString _IP6::ToString() const
 {
-    char txt[48]; // 40 is enough
+    char txt[40]; // 40 is enough
     CMaaIpToTextEx(txt, (_byte *)m);
     return txt;
 }
@@ -2879,7 +2879,7 @@ int CMaaTcpSocket::ConnectAgain(int fCallNotify)
     const _IP Ip = htonl(m_s.m_sin.sin_addr.s_addr);
     _byte * Ip6 = (_byte *)m_s.m_sin6.sin6_addr.s6_addr;
     const _Port Port = domain == AF_INET6 ? htons(m_s.m_sin6.sin6_port) : htons(m_s.m_sin.sin_port);
-    char pip[256];
+    char pip[40];
 #ifdef _WIN32
     if  (fCallNotify == 100)
     {

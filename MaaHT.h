@@ -687,6 +687,10 @@ public:
         }
         return *this;
     }
+    CMaaUnivHash_New(eNotInit_) noexcept(noexcept_new)
+    {
+        GenericCtor(0, nullptr, 0 TOOLSLIB_CHECK_HT_USAGE_ARG2);
+    }
     CMaaUnivHash_New() noexcept(noexcept_new)
     {
         GenericCtor(15, nullptr, 0 TOOLSLIB_CHECK_HT_USAGE_ARG2);

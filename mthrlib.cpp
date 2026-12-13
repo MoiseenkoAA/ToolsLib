@@ -117,7 +117,7 @@ void ms_sleep(unsigned x) noexcept // sleep for x milliseconds // Windows, POSIX
 
 #ifdef _WIN32
 #ifndef TOOLSLIB_KEEP_GLOBAL_MUTEXES_IN_MEMORY
-#pragma message( "Compiling woth no TOOLSLIB_KEEP_GLOBAL_MUTEXES_IN_MEMORY" )
+#pragma message( "Compiling without of TOOLSLIB_KEEP_GLOBAL_MUTEXES_IN_MEMORY" )
 #else
 //#pragma message( "Compiling with TOOLSLIB_KEEP_GLOBAL_MUTEXES_IN_MEMORY" )
 #endif
@@ -125,7 +125,7 @@ void ms_sleep(unsigned x) noexcept // sleep for x milliseconds // Windows, POSIX
 
 #ifdef _WIN32
 #ifndef TOOLSLIB_KEEP_GLOBALS2_IN_MEMORY
-#pragma message( "Compiling woth no TOOLSLIB_KEEP_GLOBALS2_IN_MEMORY" )
+#pragma message( "Compiling without of TOOLSLIB_KEEP_GLOBALS2_IN_MEMORY" )
 #else
 //#pragma message( "Compiling with TOOLSLIB_KEEP_GLOBALS2_IN_MEMORY" )
 #endif
@@ -133,7 +133,7 @@ void ms_sleep(unsigned x) noexcept // sleep for x milliseconds // Windows, POSIX
 
 #ifdef _WIN32
 #ifndef TOOLSLIB_KEEP_GLOBALS_IN_MEMORY
-#pragma message( "Compiling woth no TOOLSLIB_KEEP_GLOBALS_IN_MEMORY" )
+#pragma message( "Compiling without of TOOLSLIB_KEEP_GLOBALS_IN_MEMORY" )
 #else
 //#pragma message( "Compiling with TOOLSLIB_KEEP_GLOBALS_IN_MEMORY" )
 #endif
