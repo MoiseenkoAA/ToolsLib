@@ -3398,7 +3398,7 @@ CMaaString StrToJson(const CMaaString &x, int MaxLen, int Flags) noexcept(noexce
             }
         }
         //return CMaaString(s);
-        return s.str2();
+        return s.GetNewStringNE();
     //}
     //catch(...)
     //{
@@ -3546,7 +3546,7 @@ CMaaString JsonToStr(const CMaaString& x) noexcept(noexcept_new)
             }
         }
         //return CMaaString(s);
-        return s.str2();
+        return s.GetNewStringNE();
     //}
     //catch(...)
     //{

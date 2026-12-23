@@ -5455,18 +5455,18 @@ public:
         }
         return CMaaStringZ;
     }
-    CMaaString str2() const noexcept //(noexcept_new)
+    CMaaString GetNewStringNE() const noexcept //(noexcept_new)
     {
         try
         {
-            return GetMemoryString2().NewCopy();
+            return GetMemoryStringNE().NewCopy();
         }
         catch (...)
         {
         }
         return CMaaStringZ;
     }
-    CMaaString GetMemoryString2() const noexcept
+    CMaaString GetMemoryStringNE() const noexcept
     {
         if (m_bIsValid && m_StringLength <= CMaaString::sMaxStringLen)
         {
@@ -5499,18 +5499,18 @@ public:
         }
         return CMaaString32Z;
     }
-    CMaaString32 str2() const noexcept //(noexcept_new)
+    CMaaString32 GetNewStringNE() const noexcept //(noexcept_new)
     {
         try
         {
-            return GetMemoryString2().NewCopy();
+            return GetMemoryStringNE().NewCopy();
         }
         catch (...)
         {
         }
         return CMaaString32Z;
     }
-    CMaaString32 GetMemoryString2() const noexcept
+    CMaaString32 GetMemoryStringNE() const noexcept
     {
         if (m_bIsValid && m_StringLength <= CMaaString32::sMaxStringLen)
         {
